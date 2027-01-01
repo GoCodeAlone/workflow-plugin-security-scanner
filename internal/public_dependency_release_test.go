@@ -39,7 +39,31 @@ func TestPublicDependencyReleaseCredentials(t *testing.T) {
 					"go test ./... -v -race -count=1",
 				}
 			case ".github/workflows/release.yml":
-				if strings.Count(content, "persist-credentials: false") != 1 || strings.Count(content, "secrets.GITHUB_TOKEN") != 3 {
+				if strings.Contains(content, "${{ github.ref_name }}") || strings.Count(content, `--tag "$GITHUB_REF_NAME"`) != 2 {
+					t.Error("release tag must be shell-quoted environment data at both contract checks, never interpolated into shell source")
+				}
+				if strings.Count(content, `"$RUNNER_TEMP/wfctl-bin/wfctl" plugin `) != 3 || strings.Contains(content, "          wfctl plugin ") || strings.Count(content, "046b445cf14ba53d7b4185b43ebd20528a7c118b33dcb8a7c38cd5094e274fb0") != 4 {
+					t.Error("all three contract and native verifier invocations must use the exact pinned owned binary and recheck its digest")
+				}
+				if strings.Contains(content, "gh release edit") || strings.Contains(content, "draft=false") || strings.Contains(content, "skipping verify-capabilities") {
+					t.Error("release workflow must produce a qualified draft without publishing or skipping the native gate")
+				}
+				for _, order := range [][2]string{
+					{"--preflight", "plugin validate-contract --for-publish"},
+					{"--preflight", "args: release --clean"},
+					{"args: release --clean", "plugin verify-capabilities --binary"},
+					{"plugin verify-capabilities --binary", "--release-dir . ."},
+					{"--release-dir . .", "Verify exact packaged archive custody"},
+					{"Verify exact packaged archive custody", "--postdraft"},
+					{"--postdraft", "Persist draft custody receipt"},
+					{"Verify exact immutable published release", "event-type: plugin-release"},
+				} {
+					first, second := strings.Index(content, order[0]), strings.Index(content, order[1])
+					if first < 0 || second <= first {
+						t.Errorf("release gate order must preserve %q before %q", order[0], order[1])
+					}
+				}
+				if strings.Count(content, "persist-credentials: false") != 1 || strings.Count(content, "secrets.GITHUB_TOKEN") != 2 || strings.Count(content, "GH_TOKEN: ${{ github.token }}") != 3 {
 					t.Error("release checkout or scoped release-token uses changed")
 				}
 				required = []string{
@@ -52,7 +76,12 @@ func TestPublicDependencyReleaseCredentials(t *testing.T) {
 					"--release-dir . .",
 					"args: release --clean",
 					"GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
-					"gh release edit",
+					"bash .github/scripts/qualify-release-draft.sh --preflight",
+					"bash .github/scripts/qualify-release-draft.sh --postdraft",
+					"if-no-files-found: error",
+					"types: [published]",
+					"github.event_name == 'release'",
+					".immutable == true",
 					"token: ${{ secrets.repo_dispatch_token }}",
 					"event-type: plugin-release",
 				}
@@ -62,7 +91,7 @@ func TestPublicDependencyReleaseCredentials(t *testing.T) {
 					"plugin.contracts.json",
 					"CGO_ENABLED=0",
 					"GOWORK=off",
-					"draft: false",
+					"draft: true",
 					"checksums.txt",
 				}
 			}
