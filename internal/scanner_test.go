@@ -30,7 +30,7 @@ func TestMockBackend_ScanSAST_Fails(t *testing.T) {
 			{RuleID: "sql-injection", Severity: "high", Message: "SQL injection risk"},
 		},
 	}
-	result, err := backend.ScanSAST(context.Background(), SASTOpts{Scanner: "semgrep"})
+	result, err := backend.ScanSAST(context.Background(), SASTOpts{Scanner: "mock"})
 	if err != nil {
 		t.Fatalf("ScanSAST error: %v", err)
 	}
@@ -53,15 +53,15 @@ func TestMockBackend_ScanContainer(t *testing.T) {
 		},
 	}
 	result, err := backend.ScanContainer(context.Background(), ContainerOpts{
-		Scanner:           "trivy",
+		Scanner:           "mock",
 		TargetImage:       "myapp:latest",
 		SeverityThreshold: "high",
 	})
 	if err != nil {
 		t.Fatalf("ScanContainer error: %v", err)
 	}
-	if result.Scanner != "trivy" {
-		t.Errorf("expected scanner=trivy, got %q", result.Scanner)
+	if result.Scanner != "mock" {
+		t.Errorf("expected scanner=mock, got %q", result.Scanner)
 	}
 	if result.Summary.Critical != 1 {
 		t.Errorf("expected Summary.Critical=1, got %d", result.Summary.Critical)
@@ -71,7 +71,7 @@ func TestMockBackend_ScanContainer(t *testing.T) {
 func TestMockBackend_ScanDeps(t *testing.T) {
 	backend := &mockBackend{passed: true}
 	result, err := backend.ScanDeps(context.Background(), DepsOpts{
-		Scanner:        "grype",
+		Scanner:        "mock",
 		SourcePath:     "/workspace",
 		FailOnSeverity: "high",
 	})
@@ -112,7 +112,7 @@ func TestScannerModule_InvokeMethod_ScanContainer(t *testing.T) {
 	}
 
 	result, err := m.InvokeMethod("ScanContainer", map[string]any{
-		"scanner":      "trivy",
+		"scanner":      "mock",
 		"target_image": "myapp:v1",
 	})
 	if err != nil {
@@ -132,7 +132,7 @@ func TestScannerModule_InvokeMethod_ScanDeps(t *testing.T) {
 	}
 
 	result, err := m.InvokeMethod("ScanDeps", map[string]any{
-		"scanner":          "grype",
+		"scanner":          "mock",
 		"source_path":      "/code",
 		"fail_on_severity": "high",
 	})
@@ -188,13 +188,19 @@ func TestScannerModule_InvokeMethod_UnknownMethod(t *testing.T) {
 	}
 }
 
-func TestNewScannerModule_MockDefault(t *testing.T) {
+func TestNewScannerModule_RealDefaults(t *testing.T) {
 	m, err := newScannerModule("test", map[string]any{})
 	if err != nil {
 		t.Fatalf("newScannerModule error: %v", err)
 	}
-	if m == nil {
-		t.Fatal("expected non-nil module")
+	if _, ok := m.sastBackend.(*semgrepBackend); !ok {
+		t.Fatal("expected default Semgrep backend")
+	}
+	if _, ok := m.containerBackend.(*trivyBackend); !ok {
+		t.Fatal("expected default Trivy backend")
+	}
+	if _, ok := m.depsBackend.(*grypeBackend); !ok {
+		t.Fatal("expected default Grype backend")
 	}
 }
 

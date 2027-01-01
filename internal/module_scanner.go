@@ -79,21 +79,21 @@ type SummaryOutput struct {
 // newScannerModule creates a scannerModule from the given config.
 // Config keys:
 //
-//	sast_backend      - "semgrep" | "mock" (default: "mock")
-//	container_backend - "trivy" | "mock" (default: "mock")
-//	deps_backend      - "grype" | "trivy" | "mock" (default: "mock")
+//	sast_backend      - "semgrep" | "mock" (default: "semgrep")
+//	container_backend - "trivy" | "mock" (default: "trivy")
+//	deps_backend      - "grype" | "trivy" | "mock" (default: "grype")
 func newScannerModule(name string, config map[string]any) (*scannerModule, error) {
 	sastBackendName, _ := config["sast_backend"].(string)
 	if sastBackendName == "" {
-		sastBackendName = "mock"
+		sastBackendName = "semgrep"
 	}
 	containerBackendName, _ := config["container_backend"].(string)
 	if containerBackendName == "" {
-		containerBackendName = "mock"
+		containerBackendName = "trivy"
 	}
 	depsBackendName, _ := config["deps_backend"].(string)
 	if depsBackendName == "" {
-		depsBackendName = "mock"
+		depsBackendName = "grype"
 	}
 
 	// Extract mock_findings config for the mock backend.
@@ -106,7 +106,13 @@ func newScannerModule(name string, config map[string]any) (*scannerModule, error
 	}
 	mockPassed, _ := config["mock_passed"].(bool)
 
-	newBackend := func(backendName string) (Scanner, error) {
+	newBackend := func(kind, backendName string) (Scanner, error) {
+		if backendName != "mock" &&
+			!(kind == "sast" && backendName == "semgrep") &&
+			!(kind == "container" && backendName == "trivy") &&
+			!(kind == "deps" && (backendName == "grype" || backendName == "trivy")) {
+			return nil, fmt.Errorf("security.scanner %q: unsupported %s backend %q", name, kind, backendName)
+		}
 		switch backendName {
 		case "semgrep":
 			return &semgrepBackend{}, nil
@@ -121,15 +127,15 @@ func newScannerModule(name string, config map[string]any) (*scannerModule, error
 		}
 	}
 
-	sast, err := newBackend(sastBackendName)
+	sast, err := newBackend("sast", sastBackendName)
 	if err != nil {
 		return nil, err
 	}
-	container, err := newBackend(containerBackendName)
+	container, err := newBackend("container", containerBackendName)
 	if err != nil {
 		return nil, err
 	}
-	deps, err := newBackend(depsBackendName)
+	deps, err := newBackend("deps", depsBackendName)
 	if err != nil {
 		return nil, err
 	}
@@ -158,6 +164,9 @@ func (m *scannerModule) InvokeMethod(method string, args map[string]any) (map[st
 
 	switch method {
 	case "ScanSAST":
+		if err := validateScannerRequest(m.sastBackend, stringArg(args, "scanner")); err != nil {
+			return nil, err
+		}
 		opts := SASTOpts{
 			Scanner:        stringArg(args, "scanner"),
 			SourcePath:     stringArg(args, "source_path"),
@@ -172,6 +181,9 @@ func (m *scannerModule) InvokeMethod(method string, args map[string]any) (map[st
 		return scanOutputToMap(result), nil
 
 	case "ScanContainer":
+		if err := validateScannerRequest(m.containerBackend, stringArg(args, "scanner")); err != nil {
+			return nil, err
+		}
 		opts := ContainerOpts{
 			Scanner:           stringArg(args, "scanner"),
 			TargetImage:       stringArg(args, "target_image"),
@@ -186,6 +198,9 @@ func (m *scannerModule) InvokeMethod(method string, args map[string]any) (map[st
 		return scanOutputToMap(result), nil
 
 	case "ScanDeps":
+		if err := validateScannerRequest(m.depsBackend, stringArg(args, "scanner")); err != nil {
+			return nil, err
+		}
 		opts := DepsOpts{
 			Scanner:        stringArg(args, "scanner"),
 			SourcePath:     stringArg(args, "source_path"),
@@ -201,6 +216,28 @@ func (m *scannerModule) InvokeMethod(method string, args map[string]any) (map[st
 	default:
 		return nil, fmt.Errorf("security.scanner %q: unknown method %q", m.name, method)
 	}
+}
+
+// A service request may select no label, or the configured backend. It may
+// not relabel an inert mock as a real scanner or change the configured tool.
+func validateScannerRequest(backend Scanner, requested string) error {
+	var configured string
+	switch backend.(type) {
+	case *semgrepBackend:
+		configured = "semgrep"
+	case *trivyBackend:
+		configured = "trivy"
+	case *grypeBackend:
+		configured = "grype"
+	case *mockBackend:
+		configured = "mock"
+	default:
+		return fmt.Errorf("scanner backend is not configured")
+	}
+	if requested != "" && requested != configured {
+		return fmt.Errorf("requested scanner %q does not match configured scanner %q", requested, configured)
+	}
+	return nil
 }
 
 // Ensure scannerModule satisfies sdk.ServiceInvoker.

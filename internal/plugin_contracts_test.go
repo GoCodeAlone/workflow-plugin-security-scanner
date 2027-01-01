@@ -170,18 +170,18 @@ func TestTypedScannerModuleValidatesConfigAndServiceInput(t *testing.T) {
 	}
 }
 
-func TestTypedSASTStepCurrentOverridesInputAndConfig(t *testing.T) {
+func TestTypedSASTStepConfiguredScannerWins(t *testing.T) {
 	result, err := typedSASTScan()(context.Background(), sdk.TypedStepRequest[*contracts.SASTScanConfig, *contracts.SASTScanInput]{
 		Config: &contracts.SASTScanConfig{
-			Scanner:    "config-scanner",
+			Scanner:    "mock",
 			SourcePath: "./config",
 		},
 		Input: &contracts.SASTScanInput{
-			Scanner:    "input-scanner",
+			Scanner:    "semgrep",
 			SourcePath: "./input",
 		},
 		Current: map[string]any{
-			"scanner":     "mock",
+			"scanner":     "semgrep",
 			"source_path": "./current",
 		},
 	})
@@ -192,13 +192,14 @@ func TestTypedSASTStepCurrentOverridesInputAndConfig(t *testing.T) {
 		t.Fatal("expected typed output")
 	}
 	if got := result.Output.GetScanner(); got != "mock" {
-		t.Fatalf("scanner = %q, want current override mock", got)
+		t.Fatalf("scanner = %q, want configured mock", got)
 	}
 }
 
 func TestTypedContainerStepRejectsUnsupportedScanner(t *testing.T) {
 	_, err := typedContainerScan()(context.Background(), sdk.TypedStepRequest[*contracts.ContainerScanConfig, *contracts.ContainerScanInput]{
-		Input: &contracts.ContainerScanInput{Scanner: "grype", TargetImage: "example:latest"},
+		Config: &contracts.ContainerScanConfig{Scanner: "grype"},
+		Input:  &contracts.ContainerScanInput{TargetImage: "example:latest"},
 	})
 	if err == nil {
 		t.Fatal("typedContainerScan accepted unsupported container scanner")
@@ -215,13 +216,13 @@ func TestTypedContainerStepPreservesExplicitFalseInput(t *testing.T) {
 	}
 }
 
-func TestScanStepDispatchUsesCurrentOverride(t *testing.T) {
-	step, err := newScanStep("step.sast_scan", "sast", map[string]any{"scanner": "semgrep"})
+func TestScanStepDispatchPreservesConfiguredScanner(t *testing.T) {
+	step, err := newScanStep("step.sast_scan", "sast", map[string]any{"scanner": "mock"})
 	if err != nil {
 		t.Fatalf("newScanStep: %v", err)
 	}
 	result, err := step.Execute(context.Background(), nil, nil,
-		map[string]any{"scanner": "mock", "source_path": "./current"},
+		map[string]any{"scanner": "semgrep", "source_path": "./current"},
 		nil,
 		map[string]any{"source_path": "./config"},
 	)
@@ -229,18 +230,18 @@ func TestScanStepDispatchUsesCurrentOverride(t *testing.T) {
 		t.Fatalf("Execute: %v", err)
 	}
 	if got, _ := result.Output["scanner"].(string); got != "mock" {
-		t.Fatalf("scanner = %q, want current override mock", got)
+		t.Fatalf("scanner = %q, want configured mock", got)
 	}
 }
 
 func TestScanStepRejectsUnknownScannerForEachStepType(t *testing.T) {
 	for _, stepType := range []string{"step.sast_scan", "step.container_scan", "step.deps_scan"} {
 		t.Run(stepType, func(t *testing.T) {
-			step, err := newScanStep(stepType, "scan", nil)
+			step, err := newScanStep(stepType, "scan", map[string]any{"scanner": "typo-scanner"})
 			if err != nil {
 				t.Fatalf("newScanStep: %v", err)
 			}
-			_, err = step.Execute(context.Background(), nil, nil, map[string]any{"scanner": "typo-scanner"}, nil, nil)
+			_, err = step.Execute(context.Background(), nil, nil, nil, nil, nil)
 			if err == nil {
 				t.Fatal("expected unknown scanner error")
 			}

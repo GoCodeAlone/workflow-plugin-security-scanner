@@ -13,8 +13,9 @@ import (
 
 func typedSASTScan() sdk.TypedStepHandler[*contracts.SASTScanConfig, *contracts.SASTScanInput, *contracts.ScanOutput] {
 	return func(ctx context.Context, req sdk.TypedStepRequest[*contracts.SASTScanConfig, *contracts.SASTScanInput]) (*sdk.TypedStepResult[*contracts.ScanOutput], error) {
-		args := mergeConfigs(sastConfigToMap(req.Config), sastInputToMap(req.Input), req.Current)
-		backend, err := backendFromArgs(args, "mock")
+		configured := sastConfigToMap(req.Config)
+		args := mergeConfigs(configured, sastInputToMap(req.Input), req.Current)
+		backend, err := backendFromArgs(configured)
 		if err != nil {
 			return nil, err
 		}
@@ -23,7 +24,7 @@ func typedSASTScan() sdk.TypedStepHandler[*contracts.SASTScanConfig, *contracts.
 			return nil, err
 		}
 		out, err := module.sastBackend.ScanSAST(ctx, SASTOpts{
-			Scanner:        stringArg(args, "scanner"),
+			Scanner:        backend,
 			SourcePath:     stringArg(args, "source_path"),
 			Rules:          stringSliceArg(args, "rules"),
 			FailOnSeverity: stringArg(args, "fail_on_severity"),
@@ -38,8 +39,9 @@ func typedSASTScan() sdk.TypedStepHandler[*contracts.SASTScanConfig, *contracts.
 
 func typedContainerScan() sdk.TypedStepHandler[*contracts.ContainerScanConfig, *contracts.ContainerScanInput, *contracts.ScanOutput] {
 	return func(ctx context.Context, req sdk.TypedStepRequest[*contracts.ContainerScanConfig, *contracts.ContainerScanInput]) (*sdk.TypedStepResult[*contracts.ScanOutput], error) {
-		args := mergeConfigs(containerConfigToMap(req.Config), containerInputToMap(req.Input), req.Current)
-		backend, err := backendFromArgs(args, "mock")
+		configured := containerConfigToMap(req.Config)
+		args := mergeConfigs(configured, containerInputToMap(req.Input), req.Current)
+		backend, err := backendFromArgs(configured)
 		if err != nil {
 			return nil, err
 		}
@@ -48,7 +50,7 @@ func typedContainerScan() sdk.TypedStepHandler[*contracts.ContainerScanConfig, *
 			return nil, err
 		}
 		out, err := module.containerBackend.ScanContainer(ctx, ContainerOpts{
-			Scanner:           stringArg(args, "scanner"),
+			Scanner:           backend,
 			TargetImage:       stringArg(args, "target_image"),
 			SeverityThreshold: stringArg(args, "severity_threshold"),
 			IgnoreUnfixed:     boolArg(args, "ignore_unfixed"),
@@ -63,8 +65,9 @@ func typedContainerScan() sdk.TypedStepHandler[*contracts.ContainerScanConfig, *
 
 func typedDepsScan() sdk.TypedStepHandler[*contracts.DepsScanConfig, *contracts.DepsScanInput, *contracts.ScanOutput] {
 	return func(ctx context.Context, req sdk.TypedStepRequest[*contracts.DepsScanConfig, *contracts.DepsScanInput]) (*sdk.TypedStepResult[*contracts.ScanOutput], error) {
-		args := mergeConfigs(depsConfigToMap(req.Config), depsInputToMap(req.Input), req.Current)
-		backend, err := backendFromArgs(args, "mock")
+		configured := depsConfigToMap(req.Config)
+		args := mergeConfigs(configured, depsInputToMap(req.Input), req.Current)
+		backend, err := backendFromArgs(configured)
 		if err != nil {
 			return nil, err
 		}
@@ -73,7 +76,7 @@ func typedDepsScan() sdk.TypedStepHandler[*contracts.DepsScanConfig, *contracts.
 			return nil, err
 		}
 		out, err := module.depsBackend.ScanDeps(ctx, DepsOpts{
-			Scanner:        stringArg(args, "scanner"),
+			Scanner:        backend,
 			SourcePath:     stringArg(args, "source_path"),
 			FailOnSeverity: stringArg(args, "fail_on_severity"),
 			OutputFormat:   stringArg(args, "output_format"),
@@ -383,10 +386,12 @@ func compactMap(values map[string]any) map[string]any {
 	return out
 }
 
-func backendFromArgs(args map[string]any, fallback string) (string, error) {
-	scanner := stringArg(args, "scanner")
+// The scanner identity is configuration, not evolving pipeline output.
+// Current may contain the previous step's scanner label.
+func backendFromArgs(config map[string]any) (string, error) {
+	scanner := stringArg(config, "scanner")
 	if scanner == "" {
-		return fallback, nil
+		return "", fmt.Errorf("unsupported scanner: explicitly configure scanner")
 	}
 	switch scanner {
 	case "semgrep", "trivy", "grype", "mock":
