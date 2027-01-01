@@ -1,0 +1,126 @@
+name: Historical host compatibility
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  workflow-0830-advertised:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Exercise the advertised minimum engine with the current plugin
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$(uname -s)/$(uname -m)" == Linux/x86_64 ]]
+          source_root=$(pwd -P)
+          source_commit=$(git rev-parse HEAD)
+          [[ "$source_commit" =~ ^[a-f0-9]{40}$ ]]
+          [[ -z "$(git status --porcelain)" ]]
+          current_go=$(command -v go)
+          [[ "$current_go" == /* && -x "$current_go" ]]
+          work=$(mktemp -d "$RUNNER_TEMP/scanner-compat.XXXXXXXX")
+          mkdir "$work/artifacts" "$work/current" "$work/old"
+
+          # Empty process environment: public module proxy and checksum DB,
+          # no Git credential helper, ambient auth or toolchain substitution.
+          go_env() {
+            local root=$1; shift
+            env -i PATH=/usr/bin:/bin HOME="$root/home" TMPDIR="$root/tmp" \
+              GOCACHE="$root/cache" GOMODCACHE="$root/mod" GOPATH="$root/gopath" \
+              GOTOOLCHAIN=local GOWORK=off GOENV=off GOAUTH=off \
+              GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOVCS='*:off' \
+              GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
+              CGO_ENABLED=0 GOMAXPROCS=2 "$@"
+          }
+          cleanup() {
+            local status=$?
+            trap - EXIT
+            cd "$work"
+            if [[ -d "$work/current/mod" ]]; then
+              go_env "$work/current" "$current_go" clean -modcache || :
+            fi
+            if [[ -x "$work/old/go/bin/go" && -d "$work/old/mod" ]]; then
+              go_env "$work/old" "$work/old/go/bin/go" clean -modcache || :
+            fi
+            rm -rf -- "$work" || exit 1
+            exit "$status"
+          }
+          trap cleanup EXIT
+          mkdir "$work/current"/{home,tmp,cache,mod,gopath}
+          [[ "$(go_env "$work/current" "$current_go" version)" == "go version go1.27.5 linux/amd64" ]]
+          printf 'Current plugin source %s\n' "$source_commit"
+          go_env "$work/current" "$current_go" build -mod=readonly -p=2 \
+            -ldflags='-s -w -X main.version=0.0.1 -X github.com/GoCodeAlone/workflow-plugin-security-scanner/internal.Version=0.0.1' \
+            -o "$work/artifacts/workflow-plugin-security-scanner" ./cmd/workflow-plugin-security-scanner
+          git diff --exit-code -- go.mod go.sum plugin.json plugin.contracts.json
+          go_env "$work/current" "$current_go" version -m "$work/artifacts/workflow-plugin-security-scanner" > "$work/artifacts/buildinfo"
+          grep -F "vcs.revision=$source_commit" "$work/artifacts/buildinfo"
+          grep -F 'vcs.modified=false' "$work/artifacts/buildinfo"
+          sed -e 's/"version": ".*"/"version": "0.0.1"/' \
+            -e 's#/releases/download/v[^/]*/#/releases/download/v0.0.1/#g' plugin.json > "$work/artifacts/plugin.json"
+          cp plugin.contracts.json "$work/artifacts/plugin.contracts.json"
+          binary_hash=$(sha256sum "$work/artifacts/workflow-plugin-security-scanner")
+          manifest_hash=$(sha256sum "$work/artifacts/plugin.json")
+          sha256sum "$work/artifacts/plugin.contracts.json"
+          printf '%s\n%s\n' "$binary_hash" "$manifest_hash"
+          go_env "$work/current" "$current_go" clean -modcache
+          rm -rf -- "$work/current"
+
+          # Test the published minimum host after built-in scanner removal.
+          # Rebuild its actual host package, not a manifest-only CLI probe,
+          # using the latest official patch of its declared Go 1.26 family.
+          cd "$work/old"
+          curl --fail --location --silent --show-error --connect-timeout 15 --max-time 180 \
+            --max-filesize 100000000 https://go.dev/dl/go1.26.12.linux-amd64.tar.gz -o go12612.tar.gz
+          printf '%s  %s\n' '625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f' go12612.tar.gz | sha256sum --check --strict
+          tar --extract --gzip --file go12612.tar.gz
+          rm -- go12612.tar.gz
+          mkdir -p "$work/old"/{home,tmp,cache,mod,gopath}
+          old_go="$work/old/go/bin/go"
+          [[ "$(go_env "$work/old" "$old_go" version)" == "go version go1.26.12 linux/amd64" ]]
+          env -i PATH=/usr/bin:/bin HOME="$work/old/home" \
+            GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+            git -c credential.helper= clone --depth=1 --branch v0.83.0 https://github.com/GoCodeAlone/workflow.git repo
+          cd repo
+          [[ "$(git rev-parse HEAD)" == 3a5df66c12edd83fa5321a484c02173c9d1e7e83 ]]
+          [[ "$(git rev-parse HEAD^{tree})" == 0e1691851088bbf2a54058f0e6bd81a5065239df ]]
+          printf '%s  %s\n%s  %s\n' 'a20631ab716a2e528ba51f936ab88556e7a8e08ca8080f37419d435f7c888d84' go.mod '1010ed9b7231e2972b41681e26ec258f67270b9ed4d778f142576f0a7ad729d3' go.sum | sha256sum --check --strict
+          # Both the transport regression and the ordinary engine fixture.
+          fixture="$source_root/testdata/compat/workflow-v0.83.0/scanner_compat_local_test.go"
+          engine_fixture="$source_root/testdata/compat/workflow-v0.83.0/scanner_engine_local_test.go"
+          printf '%s  %s\n%s  %s\n' '12009f02bbc29f726a59f1b30a741a07c6e1c3709feff5a514cebbe343d75e60' "$fixture" '797897b0dc88910f291849785857a6534bc7d40b974aa35ca5eab2e2c7f2fc2a' "$engine_fixture" | sha256sum --check --strict
+          [[ ! -e plugin/external/scanner_compat_local_test.go && ! -e plugin/external/scanner_engine_local_test.go ]]
+          cp "$fixture" plugin/external/scanner_compat_local_test.go
+          cp "$engine_fixture" plugin/external/scanner_engine_local_test.go
+          git add plugin/external/scanner_compat_local_test.go plugin/external/scanner_engine_local_test.go
+          [[ "$(git write-tree)" == 7baf37f4779a4389f3363560eb6eb4206aa53031 ]]
+          # Actual old manager subprocess, typed calls and ordinary default engine
+          # registration/file loading. Either failure fails this CI job.
+          status=0
+          go_env "$work/old" env \
+            SCANNER_COMPAT_BINARY="$work/artifacts/workflow-plugin-security-scanner" \
+            SCANNER_COMPAT_BINARY_SHA256="${binary_hash%% *}" \
+            SCANNER_COMPAT_MANIFEST="$work/artifacts/plugin.json" \
+            SCANNER_COMPAT_MANIFEST_SHA256="${manifest_hash%% *}" \
+            timeout --signal=TERM --kill-after=5s 12m "$old_go" test \
+              -mod=readonly -p=2 -count=1 -v -timeout=90s ./plugin/external \
+              -run '^TestScanner(CrossVersionHost|NormalEngineRegistration)$' || status=$?
+          git diff --exit-code HEAD -- go.mod go.sum
+          [[ "$(git write-tree)" == 7baf37f4779a4389f3363560eb6eb4206aa53031 ]]
+          go_env "$work/old" "$old_go" clean -modcache
+          exit "$status"

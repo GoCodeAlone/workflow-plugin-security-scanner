@@ -137,3 +137,27 @@ func publicDependencyCredentialViolations(content string) []string {
 	}
 	return violations
 }
+
+func TestAdvertisedEngineCompatibilityWorkflow(t *testing.T) {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(file), "..", ".github", "workflows", "historical-host-compat.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(raw)
+	const triggers = "on:\n  pull_request:\n    branches: [master]\n  push:\n    branches: [master]\n\npermissions:\n  contents: read\n"
+	if strings.Count(content, triggers) != 1 || strings.Count(content, "\non:\n") != 1 ||
+		strings.Contains(content, "workflow_dispatch:") || strings.Contains(content, "pull_request_target:") ||
+		strings.Contains(content, "contents: write") || strings.Contains(content, "${{ secrets.") {
+		t.Fatal("advertised host compatibility must run on normal PR/main pushes with only read permissions")
+	}
+	const selector = "-run '^TestScanner(CrossVersionHost|NormalEngineRegistration)$' || status=$?"
+	const final = "          go_env \"$work/old\" \"$old_go\" clean -modcache\n          exit \"$status\"\n"
+	if strings.Count(content, selector) != 1 || strings.Count(content, "|| status=$?") != 1 ||
+		strings.Count(content, "exit \"$status\"") != 2 || !strings.HasSuffix(content, final) {
+		t.Fatal("both real host tests must run with one exact captured status and final exit")
+	}
+}
