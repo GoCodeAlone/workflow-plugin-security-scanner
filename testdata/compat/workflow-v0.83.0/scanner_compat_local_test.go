@@ -1,7 +1,7 @@
 //go:build linux
 
-// Temporary cross-version qualification fixture for exact immutable Workflow
-// v0.51.7 source. Not a product file or a substitute for a full engine test.
+// Cross-version transport qualification fixture for exact immutable Workflow
+// v0.83.0 source. The companion test covers ordinary full engine registration.
 package external
 
 import (
@@ -31,7 +31,7 @@ const scannerCompatVersion = "0.0.1"
 
 // The coordinator supplies externally observed exact artifact hashes. There is
 // no fallback, executable search, download or plugin registration.
-func scannerCompatCopy(t *testing.T, pathVar, hashVar, dest string, limit int64, mode os.FileMode) {
+func ScannerCompatCopy(t *testing.T, pathVar, hashVar, dest string, limit int64, mode os.FileMode) {
 	t.Helper()
 	path, digest := os.Getenv(pathVar), os.Getenv(hashVar)
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(digest) {
@@ -80,8 +80,8 @@ func TestScannerCrossVersionHost(t *testing.T) {
 	}
 	bin := filepath.Join(dir, scannerCompatName)
 	manifest := filepath.Join(dir, "plugin.json")
-	scannerCompatCopy(t, "SCANNER_COMPAT_BINARY", "SCANNER_COMPAT_BINARY_SHA256", bin, 1<<30, 0o700)
-	scannerCompatCopy(t, "SCANNER_COMPAT_MANIFEST", "SCANNER_COMPAT_MANIFEST_SHA256", manifest, 1<<20, 0o600)
+	ScannerCompatCopy(t, "SCANNER_COMPAT_BINARY", "SCANNER_COMPAT_BINARY_SHA256", bin, 1<<30, 0o700)
+	ScannerCompatCopy(t, "SCANNER_COMPAT_MANIFEST", "SCANNER_COMPAT_MANIFEST_SHA256", manifest, 1<<20, 0o600)
 	raw, err := os.ReadFile(manifest)
 	if err != nil {
 		t.Fatal(err)
@@ -91,7 +91,7 @@ func TestScannerCrossVersionHost(t *testing.T) {
 		Version          string `json:"version"`
 		MinEngineVersion string `json:"minEngineVersion"`
 	}
-	if err := json.Unmarshal(raw, &declared); err != nil || declared.Name != scannerCompatName || declared.Version != scannerCompatVersion || declared.MinEngineVersion != "0.51.7" {
+	if err := json.Unmarshal(raw, &declared); err != nil || declared.Name != scannerCompatName || declared.Version != scannerCompatVersion || declared.MinEngineVersion != "0.83.0" {
 		t.Fatal("wrong exact staged manifest identity or floor")
 	}
 

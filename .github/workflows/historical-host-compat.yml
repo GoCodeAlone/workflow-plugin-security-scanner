@@ -3,12 +3,14 @@ name: Historical host compatibility
 on:
   pull_request:
     branches: [master]
+  push:
+    branches: [master]
 
 permissions:
   contents: read
 
 jobs:
-  workflow-0572-candidate:
+  workflow-0830-advertised:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -19,7 +21,7 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
-      - name: Exercise the real historical host with the current plugin
+      - name: Exercise the advertised minimum engine with the current plugin
         shell: bash
         run: |
           set -euo pipefail
@@ -79,7 +81,7 @@ jobs:
           go_env "$work/current" "$current_go" clean -modcache
           rm -rf -- "$work/current"
 
-          # Test the first published host with the internal config-key fix.
+          # Test the published minimum host after built-in scanner removal.
           # Rebuild its actual host package, not a manifest-only CLI probe,
           # using the latest official patch of its declared Go 1.26 family.
           cd "$work/old"
@@ -93,20 +95,22 @@ jobs:
           [[ "$(go_env "$work/old" "$old_go" version)" == "go version go1.26.12 linux/amd64" ]]
           env -i PATH=/usr/bin:/bin HOME="$work/old/home" \
             GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
-            git -c credential.helper= clone --depth=1 --branch v0.57.2 https://github.com/GoCodeAlone/workflow.git repo
+            git -c credential.helper= clone --depth=1 --branch v0.83.0 https://github.com/GoCodeAlone/workflow.git repo
           cd repo
-          [[ "$(git rev-parse HEAD)" == 38a8d4cbe73d5b3644fddddcdc4022883319e729 ]]
-          [[ "$(git rev-parse HEAD^{tree})" == 40336924b43fb8746332721e9993a9eae5468ebd ]]
-          printf '%s  %s\n%s  %s\n' 'b96d2e7ee517dfb540e9f6917f6c751a8c4972588cb6237f606f953a7ea49a9a' go.mod '04fa296ad0cfb1307e7a571688aeb17099d9b27af921fec77d923711c1b4a77b' go.sum | sha256sum --check --strict
-          # Reuse exactly the v0.51.7 regression fixture and declared floor.
-          fixture="$source_root/testdata/compat/workflow-v0.51.7/scanner_compat_local_test.go"
-          printf '%s  %s\n' '325f55b848d9ada9ee5366ac5c1a747002fbf5bf572ea904ad8d265dcfb04059' "$fixture" | sha256sum --check --strict
-          [[ ! -e plugin/external/scanner_compat_local_test.go ]]
+          [[ "$(git rev-parse HEAD)" == 3a5df66c12edd83fa5321a484c02173c9d1e7e83 ]]
+          [[ "$(git rev-parse HEAD^{tree})" == 0e1691851088bbf2a54058f0e6bd81a5065239df ]]
+          printf '%s  %s\n%s  %s\n' 'a20631ab716a2e528ba51f936ab88556e7a8e08ca8080f37419d435f7c888d84' go.mod '1010ed9b7231e2972b41681e26ec258f67270b9ed4d778f142576f0a7ad729d3' go.sum | sha256sum --check --strict
+          # Both the transport regression and the ordinary engine fixture.
+          fixture="$source_root/testdata/compat/workflow-v0.83.0/scanner_compat_local_test.go"
+          engine_fixture="$source_root/testdata/compat/workflow-v0.83.0/scanner_engine_local_test.go"
+          printf '%s  %s\n%s  %s\n' '12009f02bbc29f726a59f1b30a741a07c6e1c3709feff5a514cebbe343d75e60' "$fixture" '797897b0dc88910f291849785857a6534bc7d40b974aa35ca5eab2e2c7f2fc2a' "$engine_fixture" | sha256sum --check --strict
+          [[ ! -e plugin/external/scanner_compat_local_test.go && ! -e plugin/external/scanner_engine_local_test.go ]]
           cp "$fixture" plugin/external/scanner_compat_local_test.go
-          git add plugin/external/scanner_compat_local_test.go
-          [[ "$(git write-tree)" == 94df409a3098def15d4dc313ca8055142470bda0 ]]
-          # Actual old manager subprocess and typed calls, not a manifest-only
-          # simulation. A failing engine-file-config case fails this PR job.
+          cp "$engine_fixture" plugin/external/scanner_engine_local_test.go
+          git add plugin/external/scanner_compat_local_test.go plugin/external/scanner_engine_local_test.go
+          [[ "$(git write-tree)" == 7baf37f4779a4389f3363560eb6eb4206aa53031 ]]
+          # Actual old manager subprocess, typed calls and ordinary default engine
+          # registration/file loading. Either failure fails this CI job.
           status=0
           go_env "$work/old" env \
             SCANNER_COMPAT_BINARY="$work/artifacts/workflow-plugin-security-scanner" \
@@ -115,8 +119,8 @@ jobs:
             SCANNER_COMPAT_MANIFEST_SHA256="${manifest_hash%% *}" \
             timeout --signal=TERM --kill-after=5s 12m "$old_go" test \
               -mod=readonly -p=2 -count=1 -v -timeout=90s ./plugin/external \
-              -run '^TestScannerCrossVersionHost$' || status=$?
+              -run '^TestScanner(CrossVersionHost|NormalEngineRegistration)$' || status=$?
           git diff --exit-code HEAD -- go.mod go.sum
-          [[ "$(git write-tree)" == 94df409a3098def15d4dc313ca8055142470bda0 ]]
+          [[ "$(git write-tree)" == 7baf37f4779a4389f3363560eb6eb4206aa53031 ]]
           go_env "$work/old" "$old_go" clean -modcache
           exit "$status"
