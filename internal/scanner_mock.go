@@ -9,23 +9,20 @@ type mockBackend struct {
 }
 
 func (b *mockBackend) ScanSAST(_ context.Context, opts SASTOpts) (*ScanOutput, error) {
-	return b.buildResult(opts.Scanner), nil
+	return b.buildResult(), nil
 }
 
 func (b *mockBackend) ScanContainer(_ context.Context, opts ContainerOpts) (*ScanOutput, error) {
-	return b.buildResult(opts.Scanner), nil
+	return b.buildResult(), nil
 }
 
 func (b *mockBackend) ScanDeps(_ context.Context, opts DepsOpts) (*ScanOutput, error) {
-	return b.buildResult(opts.Scanner), nil
+	return b.buildResult(), nil
 }
 
-func (b *mockBackend) buildResult(scanner string) *ScanOutput {
-	if scanner == "" {
-		scanner = "mock"
-	}
+func (b *mockBackend) buildResult() *ScanOutput {
 	out := &ScanOutput{
-		Scanner:    scanner,
+		Scanner:    "mock",
 		PassedGate: b.passed,
 		Findings:   b.findings,
 	}

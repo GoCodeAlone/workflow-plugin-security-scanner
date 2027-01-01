@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"strings"
 )
 
@@ -13,7 +12,45 @@ type grypeBackend struct{}
 
 // grypeReport is the top-level structure of grype's JSON output.
 type grypeReport struct {
-	Matches []grypeMatch `json:"matches"`
+	Matches    []grypeMatch `json:"matches"`
+	Source     *grypeSource `json:"source"`
+	Descriptor *struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	} `json:"descriptor"`
+}
+
+type grypeSource struct {
+	Type   string          `json:"type"`
+	Target json.RawMessage `json:"target"`
+}
+
+// Grype v0.124's source model uses strings for directory/file/SBOM/PURL/CPE,
+// Zarf and snap sources, and Syft ImageMetadata for image/OCI model sources.
+// Validate the emitted kind and shape; this is not target path equivalence.
+func validGrypeSource(source *grypeSource) bool {
+	if source == nil {
+		return false
+	}
+	switch source.Type {
+	case "directory", "file", "sbom-file", "purl", "cpe", "zarf-package", "snap":
+		var target string
+		if err := json.Unmarshal(source.Target, &target); err != nil {
+			return false
+		}
+		return strings.TrimSpace(target) != ""
+	case "image", "oci-model":
+		var target struct {
+			ImageID        string `json:"imageID"`
+			ManifestDigest string `json:"manifestDigest"`
+		}
+		if err := json.Unmarshal(source.Target, &target); err != nil {
+			return false
+		}
+		return strings.TrimSpace(target.ImageID) != "" || strings.TrimSpace(target.ManifestDigest) != ""
+	default:
+		return false
+	}
 }
 
 type grypeMatch struct {
@@ -42,11 +79,17 @@ func (b *grypeBackend) ScanContainer(_ context.Context, _ ContainerOpts) (*ScanO
 }
 
 func (b *grypeBackend) ScanDeps(ctx context.Context, opts DepsOpts) (*ScanOutput, error) {
-	args := []string{opts.SourcePath, "-o", "json", "--quiet"}
+	if err := validateSeverityThreshold(opts.FailOnSeverity); err != nil {
+		return nil, err
+	}
+	if opts.SourcePath == "" {
+		return nil, fmt.Errorf("grype: source path is required")
+	}
+	args := []string{"-o", "json", "--quiet", "--", opts.SourcePath}
 
-	out, err := exec.CommandContext(ctx, "grype", args...).Output()
-	if err != nil && len(out) == 0 {
-		return nil, fmt.Errorf("grype: %w", err)
+	out, err := runScannerCommand(ctx, "grype", args...)
+	if err != nil {
+		return nil, err
 	}
 
 	var report grypeReport
@@ -54,17 +97,22 @@ func (b *grypeBackend) ScanDeps(ctx context.Context, opts DepsOpts) (*ScanOutput
 		return nil, fmt.Errorf("grype: parse output: %w", jsonErr)
 	}
 
-	scanner := opts.Scanner
-	if scanner == "" {
-		scanner = "grype"
+	if report.Matches == nil || !validGrypeSource(report.Source) ||
+		report.Descriptor == nil || report.Descriptor.Name != "grype" || report.Descriptor.Version == "" {
+		return nil, fmt.Errorf("grype: incomplete scan report")
 	}
-
 	output := &ScanOutput{
-		Scanner:  scanner,
+		Scanner:  "grype",
 		Findings: make([]FindingOutput, 0, len(report.Matches)),
 	}
 	for _, m := range report.Matches {
 		severity := strings.ToLower(m.Vulnerability.Severity)
+		if severity == "negligible" {
+			severity = "info"
+		}
+		if severityRank(severity) == 0 || m.Vulnerability.ID == "" || m.Artifact.Name == "" || m.Artifact.Version == "" {
+			return nil, fmt.Errorf("grype: invalid finding identity or severity")
+		}
 		fixVersion := ""
 		if len(m.Vulnerability.Fix.Versions) > 0 {
 			fixVersion = m.Vulnerability.Fix.Versions[0]

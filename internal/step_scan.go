@@ -24,15 +24,16 @@ func newScanStep(typeName, name string, config map[string]any) (*scanStep, error
 
 func (s *scanStep) Execute(ctx context.Context, _ map[string]any, _ map[string]map[string]any, current map[string]any, _ map[string]any, config map[string]any) (*sdk.StepResult, error) {
 	args := mergeConfigs(s.config, config, current)
-	backend, err := backendFromArgs(args, "mock")
+	backend, err := backendFromArgs(s.config)
 	if err != nil {
 		return nil, err
 	}
-	module, err := newScannerModule(s.name, map[string]any{
-		"sast_backend":      backend,
-		"container_backend": backend,
-		"deps_backend":      backend,
-	})
+	key := map[string]string{
+		"step.sast_scan":      "sast_backend",
+		"step.container_scan": "container_backend",
+		"step.deps_scan":      "deps_backend",
+	}[s.typeName]
+	module, err := newScannerModule(s.name, map[string]any{key: backend})
 	if err != nil {
 		return nil, err
 	}
@@ -41,7 +42,7 @@ func (s *scanStep) Execute(ctx context.Context, _ map[string]any, _ map[string]m
 	switch s.typeName {
 	case "step.sast_scan":
 		out, err = module.sastBackend.ScanSAST(ctx, SASTOpts{
-			Scanner:        stringArg(args, "scanner"),
+			Scanner:        backend,
 			SourcePath:     stringArg(args, "source_path"),
 			Rules:          stringSliceArg(args, "rules"),
 			FailOnSeverity: stringArg(args, "fail_on_severity"),
@@ -49,7 +50,7 @@ func (s *scanStep) Execute(ctx context.Context, _ map[string]any, _ map[string]m
 		})
 	case "step.container_scan":
 		out, err = module.containerBackend.ScanContainer(ctx, ContainerOpts{
-			Scanner:           stringArg(args, "scanner"),
+			Scanner:           backend,
 			TargetImage:       stringArg(args, "target_image"),
 			SeverityThreshold: stringArg(args, "severity_threshold"),
 			IgnoreUnfixed:     boolArg(args, "ignore_unfixed"),
@@ -57,7 +58,7 @@ func (s *scanStep) Execute(ctx context.Context, _ map[string]any, _ map[string]m
 		})
 	case "step.deps_scan":
 		out, err = module.depsBackend.ScanDeps(ctx, DepsOpts{
-			Scanner:        stringArg(args, "scanner"),
+			Scanner:        backend,
 			SourcePath:     stringArg(args, "source_path"),
 			FailOnSeverity: stringArg(args, "fail_on_severity"),
 			OutputFormat:   stringArg(args, "output_format"),

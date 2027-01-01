@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"strings"
 )
 
@@ -13,12 +12,16 @@ type trivyBackend struct{}
 
 // trivyReport is the top-level structure of trivy's JSON output.
 type trivyReport struct {
-	Results []trivyResult `json:"Results"`
+	SchemaVersion int           `json:"SchemaVersion"`
+	ArtifactName  string        `json:"ArtifactName"`
+	ArtifactType  string        `json:"ArtifactType"`
+	Results       []trivyResult `json:"Results"`
 }
 
 type trivyResult struct {
-	Target          string           `json:"Target"`
-	Vulnerabilities []trivyVulnEntry `json:"Vulnerabilities"`
+	Target          string          `json:"Target"`
+	Class           string          `json:"Class"`
+	Vulnerabilities json.RawMessage `json:"Vulnerabilities"`
 }
 
 type trivyVulnEntry struct {
@@ -35,54 +38,70 @@ func (b *trivyBackend) ScanSAST(_ context.Context, _ SASTOpts) (*ScanOutput, err
 }
 
 func (b *trivyBackend) ScanContainer(ctx context.Context, opts ContainerOpts) (*ScanOutput, error) {
-	args := []string{"image", "--format", "json", "--quiet"}
-	if opts.SeverityThreshold != "" {
-		args = append(args, "--severity", strings.ToUpper(opts.SeverityThreshold)+",CRITICAL")
+	if err := validateSeverityThreshold(opts.SeverityThreshold); err != nil {
+		return nil, err
 	}
+	if opts.TargetImage == "" {
+		return nil, fmt.Errorf("trivy: target image is required")
+	}
+	args := []string{"image", "--format", "json", "--quiet", "--scanners", "vuln", "--exit-code", "0"}
 	if opts.IgnoreUnfixed {
 		args = append(args, "--ignore-unfixed")
 	}
-	args = append(args, opts.TargetImage)
-
-	out, err := exec.CommandContext(ctx, "trivy", args...).Output()
-	if err != nil && len(out) == 0 {
-		return nil, fmt.Errorf("trivy: %w", err)
+	args = append(args, "--", opts.TargetImage)
+	out, err := runScannerCommand(ctx, "trivy", args...)
+	if err != nil {
+		return nil, err
 	}
-
-	return b.parseReport(out, opts.Scanner, opts.SeverityThreshold)
+	return b.parseReport(out, "container_image", opts.SeverityThreshold)
 }
 
 func (b *trivyBackend) ScanDeps(ctx context.Context, opts DepsOpts) (*ScanOutput, error) {
-	args := []string{"fs", "--format", "json", "--quiet"}
-	if opts.FailOnSeverity != "" {
-		args = append(args, "--severity", strings.ToUpper(opts.FailOnSeverity)+",CRITICAL")
+	if err := validateSeverityThreshold(opts.FailOnSeverity); err != nil {
+		return nil, err
 	}
-	args = append(args, opts.SourcePath)
-
-	out, err := exec.CommandContext(ctx, "trivy", args...).Output()
-	if err != nil && len(out) == 0 {
-		return nil, fmt.Errorf("trivy: %w", err)
+	if opts.SourcePath == "" {
+		return nil, fmt.Errorf("trivy: source path is required")
 	}
-
-	return b.parseReport(out, opts.Scanner, opts.FailOnSeverity)
+	// Preserve every severity; the common gate evaluates the full report.
+	args := []string{"fs", "--format", "json", "--quiet", "--scanners", "vuln", "--exit-code", "0", "--", opts.SourcePath}
+	out, err := runScannerCommand(ctx, "trivy", args...)
+	if err != nil {
+		return nil, err
+	}
+	return b.parseReport(out, "filesystem", opts.FailOnSeverity)
 }
 
-func (b *trivyBackend) parseReport(data []byte, scannerName, threshold string) (*ScanOutput, error) {
-	if scannerName == "" {
-		scannerName = "trivy"
-	}
+func (b *trivyBackend) parseReport(data []byte, artifactType, threshold string) (*ScanOutput, error) {
 	var report trivyReport
 	if err := json.Unmarshal(data, &report); err != nil {
 		return nil, fmt.Errorf("trivy: parse output: %w", err)
 	}
 
+	// Trivy legitimately omits Vulnerabilities for a scanned target with no
+	// findings. An absent target census is not evidence of a completed scan.
+	if report.SchemaVersion != 2 || report.ArtifactName == "" || report.ArtifactType != artifactType || len(report.Results) == 0 {
+		return nil, fmt.Errorf("trivy: incomplete scan report or no scanned targets")
+	}
 	output := &ScanOutput{
-		Scanner:  scannerName,
+		Scanner:  "trivy",
 		Findings: []FindingOutput{},
 	}
 	for _, result := range report.Results {
-		for _, v := range result.Vulnerabilities {
+		if result.Target == "" || (result.Class != "os-pkgs" && result.Class != "lang-pkgs") {
+			return nil, fmt.Errorf("trivy: invalid vulnerability target identity or class")
+		}
+		var vulnerabilities []trivyVulnEntry
+		if result.Vulnerabilities != nil {
+			if err := json.Unmarshal(result.Vulnerabilities, &vulnerabilities); err != nil || vulnerabilities == nil {
+				return nil, fmt.Errorf("trivy: invalid vulnerabilities array")
+			}
+		}
+		for _, v := range vulnerabilities {
 			severity := strings.ToLower(v.Severity)
+			if severityRank(severity) == 0 || v.VulnerabilityID == "" || v.PkgName == "" || v.InstalledVersion == "" {
+				return nil, fmt.Errorf("trivy: invalid finding identity or severity")
+			}
 			output.Findings = append(output.Findings, FindingOutput{
 				RuleID:   v.VulnerabilityID,
 				Severity: severity,

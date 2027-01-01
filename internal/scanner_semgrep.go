@@ -13,6 +13,10 @@ type semgrepBackend struct{}
 
 // semgrepResult is the top-level structure of semgrep's JSON output.
 type semgrepResult struct {
+	Version string `json:"version"`
+	Paths   struct {
+		Scanned []string `json:"scanned"`
+	} `json:"paths"`
 	Results []semgrepFinding `json:"results"`
 	Errors  []struct {
 		Message string `json:"message"`
@@ -32,23 +36,38 @@ type semgrepFinding struct {
 }
 
 func (b *semgrepBackend) ScanSAST(ctx context.Context, opts SASTOpts) (*ScanOutput, error) {
-	args := []string{"scan", "--json"}
+	if err := validateSeverityThreshold(opts.FailOnSeverity); err != nil {
+		return nil, err
+	}
+	if opts.SourcePath == "" {
+		return nil, fmt.Errorf("semgrep: source path is required")
+	}
+	args := []string{"scan", "--json", "--strict"}
 	for _, rule := range opts.Rules {
 		args = append(args, "--config", rule)
 	}
-	args = append(args, opts.SourcePath)
+	args = append(args, "--", opts.SourcePath)
 
-	out, err := exec.CommandContext(ctx, "semgrep", args...).Output()
+	out, err := runScannerCommand(ctx, "semgrep", args...)
 	if err != nil {
-		// semgrep exits non-zero when findings exist; attempt to parse JSON anyway.
-		if len(out) == 0 {
-			return nil, fmt.Errorf("semgrep: %w", err)
-		}
+		return nil, err
 	}
 
 	var result semgrepResult
 	if jsonErr := json.Unmarshal(out, &result); jsonErr != nil {
 		return nil, fmt.Errorf("semgrep: parse output: %w", jsonErr)
+	}
+
+	if result.Version == "" || result.Results == nil || result.Errors == nil || len(result.Paths.Scanned) == 0 {
+		return nil, fmt.Errorf("semgrep: incomplete scan report or no scanned files")
+	}
+	if len(result.Errors) != 0 {
+		return nil, fmt.Errorf("semgrep: scan report contains %d errors", len(result.Errors))
+	}
+	for _, path := range result.Paths.Scanned {
+		if path == "" {
+			return nil, fmt.Errorf("semgrep: missing scanned path identity")
+		}
 	}
 
 	output := &ScanOutput{
@@ -61,8 +80,9 @@ func (b *semgrepBackend) ScanSAST(ctx context.Context, opts SASTOpts) (*ScanOutp
 			severity = "high"
 		} else if severity == "warning" {
 			severity = "medium"
-		} else if severity == "info" {
-			severity = "info"
+		}
+		if severityRank(severity) == 0 || f.CheckID == "" || f.Path == "" || f.Start.Line <= 0 {
+			return nil, fmt.Errorf("semgrep: invalid finding identity or severity")
 		}
 		output.Findings = append(output.Findings, FindingOutput{
 			RuleID:   f.CheckID,
@@ -122,8 +142,11 @@ func severityRank(severity string) int {
 // severityGatePasses returns true if no finding is at or above the threshold.
 func severityGatePasses(findings []FindingOutput, threshold string) bool {
 	rank := severityRank(threshold)
+	if threshold == "" {
+		return true // report-only, no severity gate requested
+	}
 	if rank == 0 {
-		return true
+		return false
 	}
 	for _, f := range findings {
 		if severityRank(f.Severity) >= rank {
@@ -131,4 +154,21 @@ func severityGatePasses(findings []FindingOutput, threshold string) bool {
 		}
 	}
 	return true
+}
+
+// All three commands are invoked without finding-triggered nonzero exit
+// flags. A nonzero process result is an execution refusal, even with stdout.
+func runScannerCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
+	out, err := exec.CommandContext(ctx, name, args...).Output()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	return out, nil
+}
+
+func validateSeverityThreshold(threshold string) error {
+	if threshold != "" && severityRank(threshold) == 0 {
+		return fmt.Errorf("unsupported severity threshold %q", threshold)
+	}
+	return nil
 }

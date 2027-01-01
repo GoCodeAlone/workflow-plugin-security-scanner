@@ -5,3 +5,33 @@
 ## Engine compatibility
 
 Requires Workflow v0.83.0 or later. The external scanner module needs the engine's removal of its built-in scanner registration in v0.83.0; earlier transport compatibility alone does not guarantee ordinary engine registration.
+
+## Scanner execution
+
+Provision the chosen upstream command on the plugin process's PATH. This
+plugin calls the real Semgrep (SAST), Trivy (container or filesystem dependency
+vulnerabilities), or Grype (dependencies) CLI; it does not bundle a scanner or
+vulnerability database. Configure a step's `scanner` explicitly. The
+`security.scanner` service defaults to Semgrep, Trivy, and Grype respectively
+unless a compatible backend is configured. A `mock` backend is inert and must
+be selected explicitly for tests; its output is always labeled `mock`.
+
+For example, a dependency step can use:
+
+```yaml
+- name: dependency-scan
+  type: step.deps_scan
+  config:
+    scanner: grype
+    source_path: .
+    fail_on_severity: high
+```
+
+A supported nonempty severity threshold compares all normalized findings.
+An omitted threshold is report-only, not a policy check. A nonzero scanner
+exit, an incomplete scan report, unknown severity, or missing scan coverage
+returns an error, not an empty clean result. Consume `passed_gate` explicitly
+in the calling pipeline's failure policy; the step returns a typed result and
+does not silently turn a reported finding into automatic pipeline termination.
+Keep the existing security checks active until real scanner qualification is
+complete.
