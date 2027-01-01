@@ -14,6 +14,20 @@ work=$(mktemp -d "$RUNNER_TEMP/scanner-grype-dogfood.XXXXXXXX")
 # single output file at 6 GiB and the whole owned tree at 8 GiB (soft 7 GiB).
 # Retire compilation caches before the DB is acquired.
 active_pid=
+# Go module extraction uses read-only directories. Remove only the exact
+# invocation-owned caches with Go's own cleanup, never a default HOME cache.
+clean_owned_modcache() {
+  local cache=$1
+  [[ "$cache" == "$work/mod" || "$cache" == "$work/scanmod" ]] || return 1
+  [[ ! -L "$cache" ]] || return 1
+  [[ -e "$cache" ]] || return 0
+  [[ -d "$cache" && "$(realpath -e "$cache")" == "$cache" ]] || return 1
+  env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" \
+    GOMODCACHE="$cache" GOPATH="$work/scan-gopath" GOCACHE="$work/scan-cache" \
+    GOTOOLCHAIN=local GOWORK=off GOENV=off GOAUTH=off GOPROXY=off GOVCS='*:off' \
+    "$current_go" clean -modcache || return 1
+  [[ ! -e "$cache" && ! -L "$cache" ]]
+}
 cleanup() {
   local status=$?
   trap - EXIT
@@ -25,7 +39,11 @@ cleanup() {
   fi
   cd "$RUNNER_TEMP"
   [[ "$work" == "$RUNNER_TEMP"/scanner-grype-dogfood.* && -d "$work" && ! -L "$work" ]] || exit 1
-  rm -rf -- "$work" || exit 1
+  local clean_status=0
+  clean_owned_modcache "$work/mod" || clean_status=1
+  clean_owned_modcache "$work/scanmod" || clean_status=1
+  rm -rf -- "$work" || clean_status=1
+  (( clean_status == 0 )) || exit 1
   exit "$status"
 }
 trap cleanup EXIT
@@ -71,7 +89,7 @@ run_bounded() {
 free=$(free_kib)
 [[ "$free" =~ ^[0-9]+$ ]] && (( free >= 12 * 1024 * 1024 )) ||
   { echo 'Insufficient hosted disk for isolated Grype qualification' >&2; exit 1; }
-mkdir -p "$work"/{source,public,bin,artifacts,fixtures,db,home,tmp,go-home,go-tmp,cache,mod,gopath}
+mkdir -p "$work"/{source,public,bin,artifacts,fixtures,db,home,tmp,go-home,go-tmp,cache,mod,gopath,scanmod,scan-gopath,scan-cache}
 # Both source copies are the exact ordinary PR checkout tree. Build the
 # explicit integration fixture only in the isolated source copy, not the
 # normal Go test package inventory or repository worktree.
@@ -98,7 +116,7 @@ cmp "$work/source/go.sum" "$work/public/go.sum"
 binary_sha=$(sha256sum "$work/artifacts/dogfood.test" | cut -d' ' -f1)
 printf 'dogfood_binary_sha256=%s\n' "$binary_sha"
 cd "$work"
-"${go_vars[@]}" "$current_go" clean -modcache
+clean_owned_modcache "$work/mod"
 rm -rf -- "$work/source" "$work/cache" "$work/mod" "$work/gopath" "$work/go-home" "$work/go-tmp"
 free=$(free_kib)
 [[ "$free" =~ ^[0-9]+$ ]] && (( free >= 12 * 1024 * 1024 )) ||
@@ -139,8 +157,12 @@ rm -- "$work/$archive_name" "$work/$checksums_name" "$work/members"
 # a fresh official vulnerability DB, then freeze it for the paired scans.
 # Explicit env arrays are also passed through the bounded runner, avoiding
 # inherited shell functions or credentials in a child.
-grype_vars=(env -i PATH="$work/bin:/usr/bin:/bin" HOME="$work/home" TMPDIR="$work/tmp"
+grype_vars=(env -i PATH="$work/bin:$(dirname "$current_go"):/usr/bin:/bin" HOME="$work/home" TMPDIR="$work/tmp"
   XDG_CONFIG_HOME="$work/home" XDG_CACHE_HOME="$work/home"
+  GOPATH="$work/scan-gopath" GOMODCACHE="$work/scanmod" GOCACHE="$work/scan-cache"
+  GOTOOLCHAIN=local GOWORK=off GOENV=off GOAUTH=off
+  GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOVCS='*:off'
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
   GRYPE_DB_CACHE_DIR="$work/db" GRYPE_CHECK_FOR_APP_UPDATE=false
   GRYPE_DB_VALIDATE_AGE=true GRYPE_DB_VALIDATE_BY_HASH_ON_START=true
   GRYPE_DB_MAX_ALLOWED_BUILT_AGE=120h GOMAXPROCS=2
@@ -183,4 +205,6 @@ run_bounded 1m "${grype_vars[@]}" GRYPE_DB_AUTO_UPDATE=false GRYPE_DB_REQUIRE_UP
 jq -e '.valid==true' "$work/after.json" >/dev/null
 [[ "$(jq -r '.schemaVersion,.built,.path' "$work/before.json")" == "$(jq -r '.schemaVersion,.built,.path' "$work/after.json")" ]]
 [[ "$(sha256sum "$db_file" | cut -d' ' -f1)" == "$db_sha" ]]
+[[ ! -e "$work/home/go/pkg/mod" && ! -L "$work/home/go/pkg/mod" ]]
+clean_owned_modcache "$work/scanmod"
 printf 'Real Grype and typed adapter used the same verified database, exact public snapshot, and inert controls.\n'
