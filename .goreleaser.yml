@@ -34,7 +34,7 @@ archives:
       - LICENSE
 
 release:
-  draft: false
+  draft: true
   prerelease: false
   github:
     owner: GoCodeAlone
