@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 jobs:
-  workflow-0517:
+  workflow-0572-candidate:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -79,8 +79,8 @@ jobs:
           go_env "$work/current" "$current_go" clean -modcache
           rm -rf -- "$work/current"
 
-          # This immutable historical release has no engine/wfctl binary asset.
-          # Reproduce the actual historical host package from its exact tree
+          # Test the first published host with the internal config-key fix.
+          # Rebuild its actual host package, not a manifest-only CLI probe,
           # using the latest official patch of its declared Go 1.26 family.
           cd "$work/old"
           curl --fail --location --silent --show-error --connect-timeout 15 --max-time 180 \
@@ -93,16 +93,18 @@ jobs:
           [[ "$(go_env "$work/old" "$old_go" version)" == "go version go1.26.12 linux/amd64" ]]
           env -i PATH=/usr/bin:/bin HOME="$work/old/home" \
             GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
-            git -c credential.helper= clone --depth=1 --branch v0.51.7 https://github.com/GoCodeAlone/workflow.git repo
+            git -c credential.helper= clone --depth=1 --branch v0.57.2 https://github.com/GoCodeAlone/workflow.git repo
           cd repo
-          [[ "$(git rev-parse HEAD)" == f8b32c0550a1e940163ab15f579fd3aec0cb34eb ]]
-          [[ "$(git rev-parse HEAD^{tree})" == 548c616eb1568d268451974a2bc00ffad60e37ff ]]
+          [[ "$(git rev-parse HEAD)" == 38a8d4cbe73d5b3644fddddcdc4022883319e729 ]]
+          [[ "$(git rev-parse HEAD^{tree})" == 40336924b43fb8746332721e9993a9eae5468ebd ]]
+          printf '%s  %s\n%s  %s\n' 'b96d2e7ee517dfb540e9f6917f6c751a8c4972588cb6237f606f953a7ea49a9a' go.mod '04fa296ad0cfb1307e7a571688aeb17099d9b27af921fec77d923711c1b4a77b' go.sum | sha256sum --check --strict
+          # Reuse exactly the v0.51.7 regression fixture and declared floor.
           fixture="$source_root/testdata/compat/workflow-v0.51.7/scanner_compat_local_test.go"
           printf '%s  %s\n' '325f55b848d9ada9ee5366ac5c1a747002fbf5bf572ea904ad8d265dcfb04059' "$fixture" | sha256sum --check --strict
           [[ ! -e plugin/external/scanner_compat_local_test.go ]]
           cp "$fixture" plugin/external/scanner_compat_local_test.go
           git add plugin/external/scanner_compat_local_test.go
-          [[ "$(git write-tree)" == 286b4b1131ac592b02aa319485c464433d04d456 ]]
+          [[ "$(git write-tree)" == 94df409a3098def15d4dc313ca8055142470bda0 ]]
           # Actual old manager subprocess and typed calls, not a manifest-only
           # simulation. A failing engine-file-config case fails this PR job.
           status=0
@@ -115,6 +117,6 @@ jobs:
               -mod=readonly -p=2 -count=1 -v -timeout=90s ./plugin/external \
               -run '^TestScannerCrossVersionHost$' || status=$?
           git diff --exit-code HEAD -- go.mod go.sum
-          [[ "$(git write-tree)" == 286b4b1131ac592b02aa319485c464433d04d456 ]]
+          [[ "$(git write-tree)" == 94df409a3098def15d4dc313ca8055142470bda0 ]]
           go_env "$work/old" "$old_go" clean -modcache
           exit "$status"
