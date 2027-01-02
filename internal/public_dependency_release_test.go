@@ -1,8 +1,10 @@
 package internal
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -42,10 +44,10 @@ func TestPublicDependencyReleaseCredentials(t *testing.T) {
 				if strings.Contains(content, "${{ github.ref_name }}") || strings.Count(content, `--tag "$GITHUB_REF_NAME"`) != 2 {
 					t.Error("release tag must be shell-quoted environment data at both contract checks, never interpolated into shell source")
 				}
-				if strings.Count(content, `"$RUNNER_TEMP/wfctl-bin/wfctl" plugin `) != 3 || strings.Contains(content, "          wfctl plugin ") || strings.Count(content, "046b445cf14ba53d7b4185b43ebd20528a7c118b33dcb8a7c38cd5094e274fb0") != 4 {
-					t.Error("all three contract and native verifier invocations must use the exact pinned owned binary and recheck its digest")
+				if strings.Count(content, `"$RUNNER_TEMP/wfctl-bin/wfctl" plugin `) != 4 || strings.Contains(content, "          wfctl plugin ") || strings.Count(content, "a0cb54574ef42b6beed88f2b70fb9cb01bd29f8579b0bb6e44b49d626051b8a4") != 5 {
+					t.Error("all four contract, native, and archive verifier invocations must use the exact pinned owned binary and recheck its digest")
 				}
-				if strings.Contains(content, "gh release edit") || strings.Contains(content, "draft=false") || strings.Contains(content, "skipping verify-capabilities") {
+				if strings.Contains(content, "gh release edit") || strings.Contains(content, "draft=false") || strings.Contains(content, "skipping verify-capabilities") || strings.Contains(content, "tar --gzip") {
 					t.Error("release workflow must produce a qualified draft without publishing or skipping the native gate")
 				}
 				for _, order := range [][2]string{
@@ -63,14 +65,20 @@ func TestPublicDependencyReleaseCredentials(t *testing.T) {
 						t.Errorf("release gate order must preserve %q before %q", order[0], order[1])
 					}
 				}
-				if strings.Count(content, "persist-credentials: false") != 1 || strings.Count(content, "secrets.GITHUB_TOKEN") != 2 || strings.Count(content, "GH_TOKEN: ${{ github.token }}") != 3 {
+				if strings.Count(content, "persist-credentials: false") != 1 || strings.Count(content, "secrets.GITHUB_TOKEN") != 1 || strings.Count(content, "GH_TOKEN: ${{ github.token }}") != 3 {
 					t.Error("release checkout or scoped release-token uses changed")
 				}
 				required = []string{
 					"contents: write",
 					"fetch-depth: 0",
-					"https://github.com/GoCodeAlone/workflow/releases/download/v0.63.2/wfctl-linux-amd64",
-					"Authorization: token ${{ secrets.GITHUB_TOKEN }}",
+					"GoCodeAlone/setup-wfctl@4e13a33aa45854f7f457847b02c6ee86e1e51ea0",
+					"version: v0.104.0",
+					"install-dir: ${{ runner.temp }}/wfctl-bin",
+					"use-cache: 'false'",
+					"token: ''",
+					"skip-update: true",
+					"plugin verify-release-archives --plan dist/release-custody/plan.json .",
+					"archives:6,members:24,metadata:2",
 					"plugin validate-contract --for-publish",
 					"plugin verify-capabilities --binary",
 					"--release-dir . .",
@@ -159,5 +167,42 @@ func TestAdvertisedEngineCompatibilityWorkflow(t *testing.T) {
 	if strings.Count(content, selector) != 1 || strings.Count(content, "|| status=$?") != 1 ||
 		strings.Count(content, "exit \"$status\"") != 2 || !strings.HasSuffix(content, final) {
 		t.Fatal("both real host tests must run with one exact captured status and final exit")
+	}
+}
+
+func TestCanonicalReleaseMetadata(t *testing.T) {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(file), "..", "plugin.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Name, Version, MinEngineVersion string
+		Downloads                       []struct {
+			OS, Arch, URL string
+		}
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if manifest.Name != "workflow-plugin-security-scanner" || !regexp.MustCompile(`^[1-9][0-9]*\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`).MatchString(manifest.Version) || manifest.MinEngineVersion != "0.83.0" || len(manifest.Downloads) != 6 {
+		t.Fatalf("canonical plugin release identity or supported engine mismatch")
+	}
+	seen := map[string]bool{}
+	for _, download := range manifest.Downloads {
+		target := download.OS + "-" + download.Arch
+		want := "https://github.com/GoCodeAlone/workflow-plugin-security-scanner/releases/download/v" + manifest.Version + "/workflow-plugin-security-scanner-" + target + ".tar.gz"
+		if seen[target] || download.URL != want {
+			t.Fatalf("duplicate platform or noncanonical release URL: %s", target)
+		}
+		seen[target] = true
+	}
+	for _, target := range []string{"darwin-amd64", "darwin-arm64", "linux-amd64", "linux-arm64", "windows-amd64", "windows-arm64"} {
+		if !seen[target] {
+			t.Fatalf("missing target %s", target)
+		}
 	}
 }

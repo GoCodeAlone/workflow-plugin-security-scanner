@@ -34,5 +34,22 @@ exit, an incomplete scan report, unknown severity, or missing scan coverage
 returns an error, not an empty clean result. Consume `passed_gate` explicitly
 in the calling pipeline's failure policy; the step returns a typed result and
 does not silently turn a reported finding into automatic pipeline termination.
-Keep the existing security checks active until real scanner qualification is
-complete.
+Keep existing independent security checks active. Real Semgrep and Grype
+qualification uses bounded harmless public fixtures; Trivy runtime coverage
+is separate and is not implied by those results.
+
+### Migrating from v1 to v2
+
+- Remove `mock` backend selections and deprecated `mock_findings` or
+  `mock_passed` configuration. Install the actual supported scanner CLI and
+  provide its required rules or vulnerability database.
+- Declare each step's `scanner` in its own configuration. Runtime pipeline
+  state does not override the configured backend.
+- Treat scanner execution errors as failures, not clean reports. A valid
+  report's `passed_gate` remains an explicit policy signal; configure the
+  caller to fail when required, and set a severity threshold if gating.
+- Workflow v0.83.0 remains the minimum supported ordinary engine host.
+
+The checked-in release manifest uses the canonical binary plugin version;
+local unstamped Go builds retain the development version sentinel `0.0.0`.
+GoReleaser stamps both the runtime binary and packaged manifest for releases.
