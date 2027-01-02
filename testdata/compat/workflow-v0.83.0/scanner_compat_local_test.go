@@ -70,8 +70,25 @@ func ScannerCompatCopy(t *testing.T, pathVar, hashVar, dest string, limit int64,
 	}
 }
 
+// ScannerCompatFixture returns the exact public synthetic input copied into
+// the hosted owner's isolated mount. The command adapter never mounts the
+// checkout or host root.
+func ScannerCompatFixture(t *testing.T) string {
+	t.Helper()
+	root := os.Getenv("SCANNER_COMPAT_FIXTURE_ROOT")
+	if !filepath.IsAbs(root) || filepath.Clean(root) != root {
+		t.Fatal("missing exact real scanner fixture root")
+	}
+	canonical, err := filepath.EvalSymlinks(root)
+	if err != nil || canonical != root {
+		t.Fatal("invalid real scanner fixture root")
+	}
+	return root
+}
+
 func TestScannerCrossVersionHost(t *testing.T) {
 	root := t.TempDir()
+	fixture := ScannerCompatFixture(t)
 	t.Chdir(root)
 	plugins := filepath.Join(root, "plugins")
 	dir := filepath.Join(plugins, scannerCompatName)
@@ -152,15 +169,14 @@ func TestScannerCrossVersionHost(t *testing.T) {
 	if len(mods) != 1 || mods["security.scanner"] == nil || len(steps) != 3 || steps["step.sast_scan"] == nil || steps["step.container_scan"] == nil || steps["step.deps_scan"] == nil {
 		t.Fatal("unexpected real module/step capability inventory")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	app := modular.NewStdApplication(nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	t.Run("module-service-lifecycle", func(t *testing.T) {
 		m := mods["security.scanner"]("synthetic", map[string]any{
-			"sast_backend": "mock", "container_backend": "mock", "deps_backend": "mock",
-			"mock_findings": []map[string]any{{"rule_id": "fixture-rule", "severity": "high", "message": "synthetic"}},
-			"_config_dir":   root,
+			"sast_backend": "semgrep", "container_backend": "trivy", "deps_backend": "grype",
+			"_config_dir": root,
 		})
 		remote, ok := m.(*SecurityScannerRemoteModule)
 		if !ok {
@@ -189,31 +205,42 @@ func TestScannerCrossVersionHost(t *testing.T) {
 		if err := app.GetService("security-scanner", &service); err != nil {
 			t.Fatal(err)
 		}
-		for _, call := range []struct {
-			name string
-			run  func() (*module.ScanResult, error)
-		}{
-			{"sast", func() (*module.ScanResult, error) {
-				return service.ScanSAST(ctx, module.SASTScanOpts{Scanner: "mock", SourcePath: root})
-			}},
-			{"container", func() (*module.ScanResult, error) {
-				return service.ScanContainer(ctx, module.ContainerScanOpts{Scanner: "mock", TargetImage: "fixture:inert"})
-			}},
-			{"deps", func() (*module.ScanResult, error) {
-				return service.ScanDeps(ctx, module.DepsScanOpts{Scanner: "mock", SourcePath: root})
-			}},
-		} {
-			t.Run(call.name, func(t *testing.T) {
-				got, err := call.run()
-				if err != nil || got == nil || got.Scanner != "mock" || got.PassedGate || got.Summary.High != 1 || len(got.Findings) != 1 || got.Findings[0].RuleID != "fixture-rule" {
-					t.Fatalf("typed mock service result: %v %v", got, err)
+		for _, tc := range []struct {
+			name     string
+			positive bool
+		}{{"positive", true}, {"clean", false}} {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := service.ScanSAST(ctx, module.SASTScanOpts{
+					Scanner: "semgrep", SourcePath: filepath.Join(fixture, tc.name),
+					Rules: []string{filepath.Join(fixture, "rule.yml")}, FailOnSeverity: "high",
+				})
+				if err != nil || got == nil || got.Scanner != "semgrep" || got.PassedGate == tc.positive {
+					t.Fatalf("real Semgrep service observation: %v %v", got, err)
+				}
+				if tc.positive {
+					if got.Summary.High != 1 || len(got.Findings) != 1 || !strings.HasSuffix(got.Findings[0].RuleID, "fixture-rule") {
+						t.Fatal("known positive not observed by real upstream tool")
+					}
+				} else if len(got.Findings) != 0 {
+					t.Fatal("clean fixture returned findings")
 				}
 			})
 		}
+		// Other declared transport methods must refuse the retired fake label.
+		// Real Grype dependency execution is independently qualified in the
+		// existing public dogfood; this historic host fixture does not claim
+		// an actual Trivy container scan.
+		if got, err := service.ScanContainer(ctx, module.ContainerScanOpts{Scanner: "mock", TargetImage: "fixture:inert"}); err == nil || got != nil || !strings.Contains(err.Error(), "does not match configured scanner") {
+			t.Fatal("historical container invocation did not refuse fake scanner")
+		}
+		if got, err := service.ScanDeps(ctx, module.DepsScanOpts{Scanner: "mock", SourcePath: fixture}); err == nil || got != nil || !strings.Contains(err.Error(), "does not match configured scanner") {
+			t.Fatal("historical dependency invocation did not refuse fake scanner")
+		}
+
 	})
 
 	t.Run("invalid-types-config", func(t *testing.T) {
-		if _, err := steps["step.sast_scan"]("bad-config", map[string]any{"scanner": "mock", "unsupported_field": true}, app); err == nil {
+		if _, err := steps["step.sast_scan"]("bad-config", map[string]any{"scanner": "semgrep", "unsupported_field": true}, app); err == nil {
 			t.Fatal("unknown strict config accepted")
 		}
 		resp, err := a.client.client.CreateStep(ctx, &pb.CreateStepRequest{Type: "step.unknown.synthetic", Name: "bad-type"})
@@ -241,26 +268,34 @@ func TestScannerCrossVersionHost(t *testing.T) {
 		{"engine-file-config", true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			for _, typ := range []string{"step.sast_scan", "step.container_scan", "step.deps_scan"} {
-				t.Run(typ, func(t *testing.T) {
-					cfg := map[string]any{"scanner": "mock"}
-					if typ == "step.container_scan" {
-						cfg["target_image"] = "fixture:inert"
-					} else {
-						cfg["source_path"] = `{{ index .steps "prior" "path" }}`
+			for _, tc := range []struct {
+				typ, name string
+				positive  bool
+			}{
+				{"step.sast_scan", "positive", true}, {"step.sast_scan", "clean", false},
+				{"step.container_scan", "retired-container", false}, {"step.deps_scan", "retired-deps", false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					cfg := map[string]any{"scanner": "semgrep", "source_path": `{{ index .steps "prior" "path" }}`, "rules": []string{filepath.Join(fixture, "rule.yml")}, "fail_on_severity": "high"}
+					if tc.typ != "step.sast_scan" {
+						cfg = map[string]any{"scanner": "mock"}
+						if tc.typ == "step.container_scan" {
+							cfg["target_image"] = "fixture:inert"
+						} else {
+							cfg["source_path"] = fixture
+						}
 					}
-					// Exactly the old StdEngine.buildPipelineSteps injection for
-					// a nonempty configDir. Do not strip or normalize it here.
+					// Preserve the exact historical ordinary file config injection.
 					if scenario.withConfigDir {
 						cfg["_config_dir"] = root
 					}
-					obj, err := steps[typ]("synthetic-step", cfg, app)
+					obj, err := steps[tc.typ]("synthetic-step", cfg, app)
 					if err != nil {
 						t.Fatal(err)
 					}
 					step, ok := obj.(*RemoteStep)
 					if !ok {
-						t.Fatal("old factory did not construct its real RemoteStep")
+						t.Fatal("old factory did not construct real RemoteStep")
 					}
 					defer func() {
 						if err := step.Destroy(); err != nil {
@@ -268,13 +303,36 @@ func TestScannerCrossVersionHost(t *testing.T) {
 						}
 					}()
 					pc := module.NewPipelineContext(map[string]any{"scanner": "mock"}, nil)
-					pc.StepOutputs["prior"] = map[string]any{"path": root}
+					pc.StepOutputs["prior"] = map[string]any{"path": filepath.Join(fixture, tc.name)}
 					got, err := step.Execute(ctx, pc)
-					if err != nil {
-						t.Fatalf("real old typed execute: %v", err)
+					if tc.typ != "step.sast_scan" {
+						if err == nil || got != nil || !strings.Contains(err.Error(), "unsupported scanner") {
+							t.Fatal("historical fake step not explicitly refused")
+						}
+						return
 					}
-					if got == nil || got.Output["scanner"] != "mock" || got.Stop {
-						t.Fatalf("typed mock execution returned unexpected output: %v", got)
+					if err != nil || got == nil || got.Output["scanner"] != "semgrep" || got.Stop {
+						t.Fatalf("real old typed execution: %v %v", got, err)
+					}
+					// The historical protojson adapter omits proto3 false. A
+					// positive must also carry its exact finding, not merely
+					// an omitted boolean. Clean requires explicit true.
+					passed, _ := got.Output["passed_gate"].(bool)
+					findings, _ := got.Output["findings"].([]any)
+					if passed == tc.positive {
+						t.Fatal("historical real scanner gate mismatch")
+					}
+					if tc.positive {
+						if len(findings) != 1 {
+							t.Fatal("historical positive finding missing")
+						}
+						f, ok := findings[0].(map[string]any)
+						id, _ := f["rule_id"].(string)
+						if !ok || !strings.HasSuffix(id, "fixture-rule") {
+							t.Fatal("historical positive identity mismatch")
+						}
+					} else if len(findings) != 0 {
+						t.Fatal("historical clean fixture returned findings")
 					}
 				})
 			}

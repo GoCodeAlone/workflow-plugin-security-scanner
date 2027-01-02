@@ -1,0 +1,6 @@
+rules:
+  - id: fixture-rule
+    languages: [go]
+    message: synthetic qualification finding
+    severity: ERROR
+    pattern: fmt.Println("workflow-scanner-known-positive")

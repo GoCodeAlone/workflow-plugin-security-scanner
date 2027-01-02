@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 func TestScannerNormalEngineRegistration(t *testing.T) {
 	const name = "workflow-plugin-security-scanner"
 	root := t.TempDir()
+	fixture := external.ScannerCompatFixture(t)
 	t.Chdir(root)
 	plugins := filepath.Join(root, "plugins")
 	dir := filepath.Join(plugins, name)
@@ -74,39 +76,34 @@ func TestScannerNormalEngineRegistration(t *testing.T) {
 	}
 
 	path := filepath.Join(root, "workflow.yaml")
-	const yaml = `
+	yaml := fmt.Sprintf(`
 modules:
   - name: synthetic-scanner
     type: security.scanner
     config:
-      sast_backend: mock
-      container_backend: mock
-      deps_backend: mock
-      mock_findings:
-        - rule_id: fixture-rule
-          severity: high
-          message: synthetic
+      sast_backend: semgrep
+      container_backend: trivy
+      deps_backend: grype
 pipelines:
   scanner-compat:
     trigger:
       type: manual
     steps:
-      - name: sast
+      - name: positive
         type: step.sast_scan
         config:
-          scanner: mock
-          source_path: ./fixture
-      - name: container
-        type: step.container_scan
+          scanner: semgrep
+          source_path: %q
+          rules: [%q]
+          fail_on_severity: high
+      - name: clean
+        type: step.sast_scan
         config:
-          scanner: mock
-          target_image: fixture:inert
-      - name: deps
-        type: step.deps_scan
-        config:
-          scanner: mock
-          source_path: ./fixture
-`
+          scanner: semgrep
+          source_path: %q
+          rules: [%q]
+          fail_on_severity: high
+`, filepath.Join(fixture, "positive"), filepath.Join(fixture, "rule.yml"), filepath.Join(fixture, "clean"), filepath.Join(fixture, "rule.yml"))
 	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +120,7 @@ pipelines:
 	if _, ok := engine.GetApp().GetModule("synthetic-scanner").(*external.SecurityScannerRemoteModule); !ok {
 		t.Fatal("ordinary engine did not construct the external scanner module")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	defer func() {
 		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -139,9 +136,27 @@ pipelines:
 	if err != nil || pc == nil {
 		t.Fatalf("ordinary engine pipeline: %v", err)
 	}
-	for _, step := range []string{"sast", "container", "deps"} {
-		if pc.StepOutputs[step]["scanner"] != "mock" {
-			t.Fatalf("actual external typed step %s did not complete with the inert backend", step)
+	for _, tc := range []struct {
+		name   string
+		passed bool
+	}{{"positive", false}, {"clean", true}} {
+		out := pc.StepOutputs[tc.name]
+		passed, _ := out["passed_gate"].(bool)
+		findings, _ := out["findings"].([]any)
+		if out["scanner"] != "semgrep" || passed != tc.passed {
+			t.Fatalf("actual external real Semgrep step %s did not produce expected gate: %v", tc.name, out)
+		}
+		if !tc.passed {
+			if len(findings) != 1 {
+				t.Fatal("ordinary positive finding missing")
+			}
+			f, ok := findings[0].(map[string]any)
+			id, _ := f["rule_id"].(string)
+			if !ok || !strings.HasSuffix(id, "fixture-rule") {
+				t.Fatal("ordinary positive identity mismatch")
+			}
+		} else if len(findings) != 0 {
+			t.Fatal("ordinary clean fixture returned findings")
 		}
 	}
 }
