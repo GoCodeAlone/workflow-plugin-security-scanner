@@ -111,11 +111,23 @@ jobs:
             timeout --kill-after=5s 180s docker pull --platform linux/amd64 "$semgrep_image"
             semgrep_owned=1
           fi
-          test "$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$semgrep_image")" = \
-            'sha256:069c580075049de25bed4744ac51cf023fe04d0c33f1a506d6bb79c237ce8d2d linux/amd64'
+          # Docker's classic image ID is the config digest; the containerd
+          # image store returns the manifest target digest. Require the exact
+          # immutable repository manifest in either store, and exact platform.
+          docker image inspect --format '{{json .}}' "$semgrep_image" |
+            jq -e --arg ref "$semgrep_image" \
+              --arg manifest 'sha256:0c0fe9fef107f51e1f5b14be4214f6763da376af817efef17e30a859671dbdf9' \
+              --arg config 'sha256:069c580075049de25bed4744ac51cf023fe04d0c33f1a506d6bb79c237ce8d2d' \
+              '.Os == "linux" and .Architecture == "amd64" and
+               (.Id == $manifest or .Id == $config) and
+               (.RepoDigests | type == "array" and index($ref) != null)' >/dev/null ||
+            { echo 'Pinned Semgrep image identity or platform did not verify' >&2; exit 1; }
+          echo 'Pinned Semgrep image manifest and platform verified.'
           export SCANNER_COMPAT_FIXTURE_ROOT="$fixture_root"
           tool="$work/artifacts/tools/semgrep"
-          test "$(timeout --kill-after=5s 45s "$tool" --version)" = 1.190.0
+          test "$(timeout --kill-after=5s 45s "$tool" --version)" = 1.190.0 ||
+            { echo 'Pinned Semgrep CLI version did not verify' >&2; exit 1; }
+          echo 'Pinned Semgrep CLI version verified.'
           for target in positive clean; do
             (ulimit -f 2048; timeout --kill-after=5s 45s "$tool" scan --json --strict --config "$fixture_root/rule.yml" -- "$fixture_root/$target" > "$work/artifacts/$target.json")
           done
