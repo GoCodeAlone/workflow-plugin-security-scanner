@@ -145,13 +145,20 @@ func scannerModuleConfigToMap(cfg *contracts.ScannerModuleConfig) map[string]any
 	if cfg == nil {
 		return nil
 	}
-	return compactMap(map[string]any{
+	out := compactMap(map[string]any{
 		"sast_backend":      cfg.GetSastBackend(),
 		"container_backend": cfg.GetContainerBackend(),
 		"deps_backend":      cfg.GetDepsBackend(),
-		"mock_findings":     findingsToAny(cfg.GetMockFindings()),
-		"mock_passed":       cfg.GetMockPassed(),
 	})
+	// Preserve non-default deprecated fields only so the shared constructor
+	// can explicitly refuse them. Proto3 false/empty are the absent defaults.
+	if len(cfg.GetMockFindings()) != 0 {
+		out["mock_findings"] = cfg.GetMockFindings()
+	}
+	if cfg.GetMockPassed() {
+		out["mock_passed"] = true
+	}
+	return out
 }
 
 func sastConfigToMap(cfg *contracts.SASTScanConfig) map[string]any {
@@ -322,26 +329,6 @@ func packScanMap(values map[string]any) (*anypb.Any, error) {
 	return anypb.New(scanOutputToProto(out))
 }
 
-func findingsToAny(findings []*contracts.Finding) []any {
-	if len(findings) == 0 {
-		return nil
-	}
-	out := make([]any, 0, len(findings))
-	for _, finding := range findings {
-		if finding == nil {
-			continue
-		}
-		out = append(out, map[string]any{
-			"rule_id":  finding.GetRuleId(),
-			"severity": finding.GetSeverity(),
-			"message":  finding.GetMessage(),
-			"location": finding.GetLocation(),
-			"line":     int(finding.GetLine()),
-		})
-	}
-	return out
-}
-
 func stringsToAny(values []string) []any {
 	if len(values) == 0 {
 		return nil
@@ -394,7 +381,7 @@ func backendFromArgs(config map[string]any) (string, error) {
 		return "", fmt.Errorf("unsupported scanner: explicitly configure scanner")
 	}
 	switch scanner {
-	case "semgrep", "trivy", "grype", "mock":
+	case "semgrep", "trivy", "grype":
 		return scanner, nil
 	default:
 		return "", fmt.Errorf("unsupported scanner %q", scanner)

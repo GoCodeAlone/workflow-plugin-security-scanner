@@ -1,6 +1,6 @@
 // Package internal implements the workflow-plugin-security-scanner plugin,
 // providing SAST, container, and dependency vulnerability scanning via
-// pluggable CLI backends (semgrep, trivy, grype, mock).
+// pluggable CLI backends (semgrep, trivy, grype).
 package internal
 
 import (

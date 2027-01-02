@@ -2,7 +2,6 @@ package internal
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 
 	sdk "github.com/GoCodeAlone/workflow/plugin/external/sdk"
@@ -79,9 +78,9 @@ type SummaryOutput struct {
 // newScannerModule creates a scannerModule from the given config.
 // Config keys:
 //
-//	sast_backend      - "semgrep" | "mock" (default: "semgrep")
-//	container_backend - "trivy" | "mock" (default: "trivy")
-//	deps_backend      - "grype" | "trivy" | "mock" (default: "grype")
+//	sast_backend      - "semgrep" (default: "semgrep")
+//	container_backend - "trivy" (default: "trivy")
+//	deps_backend      - "grype" | "trivy" (default: "grype")
 func newScannerModule(name string, config map[string]any) (*scannerModule, error) {
 	sastBackendName, _ := config["sast_backend"].(string)
 	if sastBackendName == "" {
@@ -96,19 +95,17 @@ func newScannerModule(name string, config map[string]any) (*scannerModule, error
 		depsBackendName = "grype"
 	}
 
-	// Extract mock_findings config for the mock backend.
-	var mockFindings []FindingOutput
-	if raw, ok := config["mock_findings"]; ok {
-		b, err := json.Marshal(raw)
-		if err == nil {
-			_ = json.Unmarshal(b, &mockFindings) //nolint:errcheck // best-effort parse
-		}
+	// The deprecated wire fields remain decodable for compatibility, but no
+	// production backend may synthesize a security gate or findings.
+	if _, ok := config["mock_findings"]; ok {
+		return nil, fmt.Errorf("security.scanner %q: mock configuration is not supported", name)
 	}
-	mockPassed, _ := config["mock_passed"].(bool)
+	if _, ok := config["mock_passed"]; ok {
+		return nil, fmt.Errorf("security.scanner %q: mock configuration is not supported", name)
+	}
 
 	newBackend := func(kind, backendName string) (Scanner, error) {
-		if backendName != "mock" &&
-			!(kind == "sast" && backendName == "semgrep") &&
+		if !(kind == "sast" && backendName == "semgrep") &&
 			!(kind == "container" && backendName == "trivy") &&
 			!(kind == "deps" && (backendName == "grype" || backendName == "trivy")) {
 			return nil, fmt.Errorf("security.scanner %q: unsupported %s backend %q", name, kind, backendName)
@@ -120,8 +117,6 @@ func newScannerModule(name string, config map[string]any) (*scannerModule, error
 			return &trivyBackend{}, nil
 		case "grype":
 			return &grypeBackend{}, nil
-		case "mock":
-			return &mockBackend{findings: mockFindings, passed: mockPassed}, nil
 		default:
 			return nil, fmt.Errorf("security.scanner %q: unknown backend %q", name, backendName)
 		}
@@ -219,7 +214,7 @@ func (m *scannerModule) InvokeMethod(method string, args map[string]any) (map[st
 }
 
 // A service request may select no label, or the configured backend. It may
-// not relabel an inert mock as a real scanner or change the configured tool.
+// not change or relabel the configured real tool.
 func validateScannerRequest(backend Scanner, requested string) error {
 	var configured string
 	switch backend.(type) {
@@ -229,8 +224,6 @@ func validateScannerRequest(backend Scanner, requested string) error {
 		configured = "trivy"
 	case *grypeBackend:
 		configured = "grype"
-	case *mockBackend:
-		configured = "mock"
 	default:
 		return fmt.Errorf("scanner backend is not configured")
 	}

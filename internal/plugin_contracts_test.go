@@ -124,8 +124,10 @@ func TestTypeListsAreDefensiveCopies(t *testing.T) {
 }
 
 func TestTypedScannerModuleValidatesConfigAndServiceInput(t *testing.T) {
+	argsPath := scannerCommandFixture(t)
+	scannerFixtureResponse(t, argsPath, scannerCleanSemgrep, 0)
 	provider := NewSecurityScannerPlugin().(sdk.TypedModuleProvider)
-	config, err := anypb.New(&contracts.ScannerModuleConfig{SastBackend: "mock", MockPassed: true})
+	config, err := anypb.New(&contracts.ScannerModuleConfig{SastBackend: "semgrep"})
 	if err != nil {
 		t.Fatalf("pack config: %v", err)
 	}
@@ -137,7 +139,7 @@ func TestTypedScannerModuleValidatesConfigAndServiceInput(t *testing.T) {
 	if !ok {
 		t.Fatal("expected TypedServiceInvoker")
 	}
-	input, err := anypb.New(&contracts.ScanSASTRequest{Scanner: "mock", SourcePath: "./src"})
+	input, err := anypb.New(&contracts.ScanSASTRequest{Scanner: "semgrep", SourcePath: "./src"})
 	if err != nil {
 		t.Fatalf("pack input: %v", err)
 	}
@@ -149,8 +151,8 @@ func TestTypedScannerModuleValidatesConfigAndServiceInput(t *testing.T) {
 	if err := output.UnmarshalTo(&scan); err != nil {
 		t.Fatalf("unpack output: %v", err)
 	}
-	if scan.GetScanner() != "mock" || !scan.GetPassedGate() {
-		t.Fatalf("scan output = scanner %q passed %v, want mock true", scan.GetScanner(), scan.GetPassedGate())
+	if scan.GetScanner() != "semgrep" || !scan.GetPassedGate() {
+		t.Fatalf("scan output = scanner %q passed %v, want semgrep true", scan.GetScanner(), scan.GetPassedGate())
 	}
 
 	wrongConfig, err := anypb.New(&contracts.SASTScanConfig{Scanner: "mock"})
@@ -171,17 +173,19 @@ func TestTypedScannerModuleValidatesConfigAndServiceInput(t *testing.T) {
 }
 
 func TestTypedSASTStepConfiguredScannerWins(t *testing.T) {
+	argsPath := scannerCommandFixture(t)
+	scannerFixtureResponse(t, argsPath, scannerCleanSemgrep, 0)
 	result, err := typedSASTScan()(context.Background(), sdk.TypedStepRequest[*contracts.SASTScanConfig, *contracts.SASTScanInput]{
 		Config: &contracts.SASTScanConfig{
-			Scanner:    "mock",
+			Scanner:    "semgrep",
 			SourcePath: "./config",
 		},
 		Input: &contracts.SASTScanInput{
-			Scanner:    "semgrep",
+			Scanner:    "mock",
 			SourcePath: "./input",
 		},
 		Current: map[string]any{
-			"scanner":     "semgrep",
+			"scanner":     "mock",
 			"source_path": "./current",
 		},
 	})
@@ -191,8 +195,8 @@ func TestTypedSASTStepConfiguredScannerWins(t *testing.T) {
 	if result == nil || result.Output == nil {
 		t.Fatal("expected typed output")
 	}
-	if got := result.Output.GetScanner(); got != "mock" {
-		t.Fatalf("scanner = %q, want configured mock", got)
+	if got := result.Output.GetScanner(); got != "semgrep" {
+		t.Fatalf("scanner = %q, want configured semgrep", got)
 	}
 }
 
@@ -217,20 +221,22 @@ func TestTypedContainerStepPreservesExplicitFalseInput(t *testing.T) {
 }
 
 func TestScanStepDispatchPreservesConfiguredScanner(t *testing.T) {
-	step, err := newScanStep("step.sast_scan", "sast", map[string]any{"scanner": "mock"})
+	argsPath := scannerCommandFixture(t)
+	scannerFixtureResponse(t, argsPath, scannerCleanSemgrep, 0)
+	step, err := newScanStep("step.sast_scan", "sast", map[string]any{"scanner": "semgrep"})
 	if err != nil {
 		t.Fatalf("newScanStep: %v", err)
 	}
 	result, err := step.Execute(context.Background(), nil, nil,
-		map[string]any{"scanner": "semgrep", "source_path": "./current"},
+		map[string]any{"scanner": "mock", "source_path": "./current"},
 		nil,
 		map[string]any{"source_path": "./config"},
 	)
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	if got, _ := result.Output["scanner"].(string); got != "mock" {
-		t.Fatalf("scanner = %q, want configured mock", got)
+	if got, _ := result.Output["scanner"].(string); got != "semgrep" {
+		t.Fatalf("scanner = %q, want configured semgrep", got)
 	}
 }
 

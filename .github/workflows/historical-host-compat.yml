@@ -12,7 +12,7 @@ permissions:
 jobs:
   workflow-0830-advertised:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -47,6 +47,10 @@ jobs:
               GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
               CGO_ENABLED=0 GOMAXPROCS=2 "$@"
           }
+          semgrep_image=semgrep/semgrep@sha256:0c0fe9fef107f51e1f5b14be4214f6763da376af817efef17e30a859671dbdf9
+          semgrep_owned=0
+          semgrep_fixture_owner=$(basename "$work")
+          [[ "$semgrep_fixture_owner" =~ ^scanner-compat\.[A-Za-z0-9]+$ ]]
           cleanup() {
             local status=$?
             trap - EXIT
@@ -57,6 +61,17 @@ jobs:
             if [[ -x "$work/old/go/bin/go" && -d "$work/old/mod" ]]; then
               go_env "$work/old" "$work/old/go/bin/go" clean -modcache || :
             fi
+            # Only containers tagged by this exact invocation, including a
+            # child left behind if the local Docker CLI was terminated.
+            if [[ -n "${SCANNER_COMPAT_FIXTURE_ROOT:-}" ]]; then
+              ids=$(docker ps -aq --filter "label=org.gocodealone.scanner-compat=$semgrep_fixture_owner") || exit 1
+              for id in $ids; do
+                [[ "$id" =~ ^[a-f0-9]+$ ]] || exit 1
+                test "$(docker inspect --format '{{index .Config.Labels "org.gocodealone.scanner-compat"}}' "$id")" = "$semgrep_fixture_owner" || exit 1
+                docker rm -f "$id" >/dev/null || exit 1
+              done
+            fi
+            if [[ "$semgrep_owned" == 1 ]]; then docker image rm "$semgrep_image" >/dev/null || exit 1; fi
             rm -rf -- "$work" || exit 1
             exit "$status"
           }
@@ -81,6 +96,33 @@ jobs:
           go_env "$work/current" "$current_go" clean -modcache
           rm -rf -- "$work/current"
 
+          # Real public Semgrep image; exact platform manifest/config bytes were
+          # independently verified from the official registry. A test-only
+          # adapter mounts ONLY the synthetic local rule and source files.
+          fixture_root="$work/artifacts/semgrep-fixture"
+          mkdir "$fixture_root" "$work/artifacts/tools"
+          mkdir "$fixture_root/positive" "$fixture_root/clean"
+          fixture_source="$source_root/testdata/compat/workflow-v0.83.0"
+          install -m 0444 "$fixture_source/semgrep/rule.yml" "$fixture_root/rule.yml"
+          install -m 0444 "$fixture_source/semgrep/positive/main.go" "$fixture_root/positive/main.go"
+          install -m 0444 "$fixture_source/semgrep/clean/main.go" "$fixture_root/clean/main.go"
+          install -m 0500 "$fixture_source/semgrep-tool.sh" "$work/artifacts/tools/semgrep"
+          if ! docker image inspect "$semgrep_image" >/dev/null 2>&1; then
+            timeout --kill-after=5s 180s docker pull --platform linux/amd64 "$semgrep_image"
+            semgrep_owned=1
+          fi
+          test "$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$semgrep_image")" = \
+            'sha256:069c580075049de25bed4744ac51cf023fe04d0c33f1a506d6bb79c237ce8d2d linux/amd64'
+          export SCANNER_COMPAT_FIXTURE_ROOT="$fixture_root"
+          tool="$work/artifacts/tools/semgrep"
+          test "$(timeout --kill-after=5s 45s "$tool" --version)" = 1.190.0
+          for target in positive clean; do
+            (ulimit -f 2048; timeout --kill-after=5s 45s "$tool" scan --json --strict --config "$fixture_root/rule.yml" -- "$fixture_root/$target" > "$work/artifacts/$target.json")
+          done
+          jq -e '.version=="1.190.0" and .errors==[] and (.paths.scanned|length)==1 and (.results|length)==1 and (.results[0].check_id|endswith("fixture-rule")) and .results[0].extra.severity=="ERROR"' "$work/artifacts/positive.json" >/dev/null
+          jq -e '.version=="1.190.0" and .errors==[] and (.paths.scanned|length)==1 and .results==[]' "$work/artifacts/clean.json" >/dev/null
+          echo 'Actual pinned Semgrep CLI positive/clean controls proved; historical host uses same tool and fixture.'
+
           # Test the published minimum host after built-in scanner removal.
           # Rebuild its actual host package, not a manifest-only CLI probe,
           # using the latest official patch of its declared Go 1.26 family.
@@ -103,24 +145,26 @@ jobs:
           # Both the transport regression and the ordinary engine fixture.
           fixture="$source_root/testdata/compat/workflow-v0.83.0/scanner_compat_local_test.go"
           engine_fixture="$source_root/testdata/compat/workflow-v0.83.0/scanner_engine_local_test.go"
-          printf '%s  %s\n%s  %s\n' '12009f02bbc29f726a59f1b30a741a07c6e1c3709feff5a514cebbe343d75e60' "$fixture" '797897b0dc88910f291849785857a6534bc7d40b974aa35ca5eab2e2c7f2fc2a' "$engine_fixture" | sha256sum --check --strict
+          printf '%s  %s\n%s  %s\n' 'aac8f5ab52a6a99859759015b15486d72e68fbe2d807a09c301135a4f30b7a2e' "$fixture" '4901976e5299643940d10a33ced4ef084c63e5eebc5dcc117a52a8828ceaaad1' "$engine_fixture" | sha256sum --check --strict
           [[ ! -e plugin/external/scanner_compat_local_test.go && ! -e plugin/external/scanner_engine_local_test.go ]]
           cp "$fixture" plugin/external/scanner_compat_local_test.go
           cp "$engine_fixture" plugin/external/scanner_engine_local_test.go
           git add plugin/external/scanner_compat_local_test.go plugin/external/scanner_engine_local_test.go
-          [[ "$(git write-tree)" == 7baf37f4779a4389f3363560eb6eb4206aa53031 ]]
+          [[ "$(git write-tree)" == 06c28815c25e8f905e8839d1754dec3533cd6d0f ]]
           # Actual old manager subprocess, typed calls and ordinary default engine
           # registration/file loading. Either failure fails this CI job.
           status=0
           go_env "$work/old" env \
+            PATH="$work/artifacts/tools:/usr/bin:/bin" \
+            SCANNER_COMPAT_FIXTURE_ROOT="$fixture_root" \
             SCANNER_COMPAT_BINARY="$work/artifacts/workflow-plugin-security-scanner" \
             SCANNER_COMPAT_BINARY_SHA256="${binary_hash%% *}" \
             SCANNER_COMPAT_MANIFEST="$work/artifacts/plugin.json" \
             SCANNER_COMPAT_MANIFEST_SHA256="${manifest_hash%% *}" \
             timeout --signal=TERM --kill-after=5s 12m "$old_go" test \
-              -mod=readonly -p=2 -count=1 -v -timeout=90s ./plugin/external \
+              -mod=readonly -p=2 -count=1 -v -timeout=180s ./plugin/external \
               -run '^TestScanner(CrossVersionHost|NormalEngineRegistration)$' || status=$?
           git diff --exit-code HEAD -- go.mod go.sum
-          [[ "$(git write-tree)" == 7baf37f4779a4389f3363560eb6eb4206aa53031 ]]
+          [[ "$(git write-tree)" == 06c28815c25e8f905e8839d1754dec3533cd6d0f ]]
           go_env "$work/old" "$old_go" clean -modcache
           exit "$status"

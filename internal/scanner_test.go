@@ -84,63 +84,50 @@ func TestMockBackend_ScanDeps(t *testing.T) {
 }
 
 func TestScannerModule_InvokeMethod_ScanSAST(t *testing.T) {
-	m := &scannerModule{
-		name:             "test",
-		sastBackend:      &mockBackend{passed: true},
-		containerBackend: &mockBackend{passed: true},
-		depsBackend:      &mockBackend{passed: true},
-	}
-
-	result, err := m.InvokeMethod("ScanSAST", map[string]any{
-		"scanner":     "mock",
-		"source_path": "/src",
-	})
+	argsPath := scannerCommandFixture(t)
+	scannerFixtureResponse(t, argsPath, scannerCleanSemgrep, 0)
+	m, err := newScannerModule("test", map[string]any{})
 	if err != nil {
-		t.Fatalf("InvokeMethod error: %v", err)
+		t.Fatal(err)
 	}
-	if passed, _ := result["passed_gate"].(bool); !passed {
-		t.Error("expected passed_gate=true")
+	result, err := m.InvokeMethod("ScanSAST", map[string]any{"scanner": "semgrep", "source_path": "/src"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if passed, _ := result["passed_gate"].(bool); !passed || result["scanner"] != "semgrep" {
+		t.Fatal("real adapter clean fixture failed")
 	}
 }
 
 func TestScannerModule_InvokeMethod_ScanContainer(t *testing.T) {
-	m := &scannerModule{
-		name:             "test",
-		sastBackend:      &mockBackend{},
-		containerBackend: &mockBackend{passed: false, findings: []FindingOutput{{RuleID: "CVE-X", Severity: "high"}}},
-		depsBackend:      &mockBackend{},
-	}
-
-	result, err := m.InvokeMethod("ScanContainer", map[string]any{
-		"scanner":      "mock",
-		"target_image": "myapp:v1",
-	})
+	argsPath := scannerCommandFixture(t)
+	scannerFixtureResponse(t, argsPath, strings.ReplaceAll(scannerHighTrivy, "filesystem", "container_image"), 0)
+	m, err := newScannerModule("test", map[string]any{})
 	if err != nil {
-		t.Fatalf("InvokeMethod error: %v", err)
+		t.Fatal(err)
 	}
-	if passed, _ := result["passed_gate"].(bool); passed {
-		t.Error("expected passed_gate=false")
+	result, err := m.InvokeMethod("ScanContainer", map[string]any{"scanner": "trivy", "target_image": "myapp:v1", "severity_threshold": "high"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if passed, _ := result["passed_gate"].(bool); passed || result["scanner"] != "trivy" {
+		t.Fatal("real adapter finding fixture gate must fail")
 	}
 }
 
 func TestScannerModule_InvokeMethod_ScanDeps(t *testing.T) {
-	m := &scannerModule{
-		name:             "test",
-		sastBackend:      &mockBackend{},
-		containerBackend: &mockBackend{},
-		depsBackend:      &mockBackend{passed: true},
-	}
-
-	result, err := m.InvokeMethod("ScanDeps", map[string]any{
-		"scanner":          "mock",
-		"source_path":      "/code",
-		"fail_on_severity": "high",
-	})
+	argsPath := scannerCommandFixture(t)
+	scannerFixtureResponse(t, argsPath, scannerCleanGrype, 0)
+	m, err := newScannerModule("test", map[string]any{})
 	if err != nil {
-		t.Fatalf("InvokeMethod error: %v", err)
+		t.Fatal(err)
 	}
-	if passed, _ := result["passed_gate"].(bool); !passed {
-		t.Error("expected passed_gate=true")
+	result, err := m.InvokeMethod("ScanDeps", map[string]any{"scanner": "grype", "source_path": "/code", "fail_on_severity": "high"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if passed, _ := result["passed_gate"].(bool); !passed || result["scanner"] != "grype" {
+		t.Fatal("real adapter clean deps fixture failed")
 	}
 }
 
@@ -178,7 +165,7 @@ func TestScanOutputToMapUsesProtoJSONKeys(t *testing.T) {
 }
 
 func TestScannerModule_InvokeMethod_UnknownMethod(t *testing.T) {
-	m := &scannerModule{name: "test", sastBackend: &mockBackend{}}
+	m := &scannerModule{name: "test", sastBackend: &semgrepBackend{}}
 	_, err := m.InvokeMethod("ScanUnknown", nil)
 	if err == nil {
 		t.Fatal("expected error for unknown method")

@@ -13,8 +13,9 @@ plugin calls the real Semgrep (SAST), Trivy (container or filesystem dependency
 vulnerabilities), or Grype (dependencies) CLI; it does not bundle a scanner or
 vulnerability database. Configure a step's `scanner` explicitly. The
 `security.scanner` service defaults to Semgrep, Trivy, and Grype respectively
-unless a compatible backend is configured. A `mock` backend is inert and must
-be selected explicitly for tests; its output is always labeled `mock`.
+unless a compatible backend is configured. Production does not accept a `mock`
+backend or non-default deprecated mock configuration; fake scanner responses
+are confined to test-only command fixtures. Install the actual selected scanner.
 
 For example, a dependency step can use:
 
