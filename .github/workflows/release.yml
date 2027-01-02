@@ -38,24 +38,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/qualify-release-draft.sh --preflight
-      - name: Install wfctl v0.63.2
-        run: |
-          set -euo pipefail
-          umask 077
-          mkdir "${RUNNER_TEMP}/wfctl-bin"
-          curl -sSfL -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
-            -o "${RUNNER_TEMP}/wfctl-bin/wfctl" \
-            "https://github.com/GoCodeAlone/workflow/releases/download/v0.63.2/wfctl-linux-amd64"
-          [[ -d "$RUNNER_TEMP/wfctl-bin" && ! -L "$RUNNER_TEMP/wfctl-bin" ]] || exit 1
-          [[ -f "$RUNNER_TEMP/wfctl-bin/wfctl" && ! -L "$RUNNER_TEMP/wfctl-bin/wfctl" ]] || exit 1
-          printf '%s  %s\n' '046b445cf14ba53d7b4185b43ebd20528a7c118b33dcb8a7c38cd5094e274fb0' "${RUNNER_TEMP}/wfctl-bin/wfctl" | sha256sum --check --strict
-          chmod 500 "${RUNNER_TEMP}/wfctl-bin/wfctl"
+      - name: Set up verified wfctl
+        uses: GoCodeAlone/setup-wfctl@4e13a33aa45854f7f457847b02c6ee86e1e51ea0 # v1.4.0
+        with:
+          version: v0.104.0
+          install-dir: ${{ runner.temp }}/wfctl-bin
+          expected-sha256: a0cb54574ef42b6beed88f2b70fb9cb01bd29f8579b0bb6e44b49d626051b8a4
+          use-cache: 'false'
+          token: ''
+          skip-update: true
       - name: Validate plugin contract for publish (pre-build)
         run: |
           set -euo pipefail
           [[ -d "$RUNNER_TEMP/wfctl-bin" && ! -L "$RUNNER_TEMP/wfctl-bin" ]] || exit 1
           [[ -f "$RUNNER_TEMP/wfctl-bin/wfctl" && ! -L "$RUNNER_TEMP/wfctl-bin/wfctl" && -x "$RUNNER_TEMP/wfctl-bin/wfctl" ]] || exit 1
-          printf '%s  %s\n' '046b445cf14ba53d7b4185b43ebd20528a7c118b33dcb8a7c38cd5094e274fb0' "$RUNNER_TEMP/wfctl-bin/wfctl" | sha256sum --check --strict
+          printf '%s  %s\n' 'a0cb54574ef42b6beed88f2b70fb9cb01bd29f8579b0bb6e44b49d626051b8a4' "$RUNNER_TEMP/wfctl-bin/wfctl" | sha256sum --check --strict
           "$RUNNER_TEMP/wfctl-bin/wfctl" plugin validate-contract --for-publish --tag "$GITHUB_REF_NAME" .
       - name: Stage release draft
         uses: goreleaser/goreleaser-action@5daf1e915a5f0af01ddbcd89a43b8061ff4f1a89
@@ -71,6 +68,9 @@ jobs:
           test "$(uname -s)" = Linux
           RUNNER_ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
           case "$RUNNER_ARCH" in amd64|arm64) ;; *) exit 1 ;; esac
+          [[ -d dist && ! -L dist && -f dist/artifacts.json && -s dist/artifacts.json && ! -L dist/artifacts.json ]] || exit 1
+          test "$(realpath -- dist/artifacts.json)" = "$(pwd -P)/dist/artifacts.json"
+          test "$(wc -c < dist/artifacts.json)" -le 1048576
           BIN=$(jq -er --arg arch "$RUNNER_ARCH" '
             [.[] | select(.type=="Binary" and .internal_type==4 and .goos=="linux" and .goarch==$arch
               and .name=="workflow-plugin-security-scanner" and .extra.ID=="default")]
@@ -89,24 +89,32 @@ jobs:
           jq -e --arg version "${GITHUB_REF_NAME#v}" '.name == "workflow-plugin-security-scanner" and .version == $version' plugin.json >/dev/null
           [[ -d "$RUNNER_TEMP/wfctl-bin" && ! -L "$RUNNER_TEMP/wfctl-bin" ]] || exit 1
           [[ -f "$RUNNER_TEMP/wfctl-bin/wfctl" && ! -L "$RUNNER_TEMP/wfctl-bin/wfctl" && -x "$RUNNER_TEMP/wfctl-bin/wfctl" ]] || exit 1
-          printf '%s  %s\n' '046b445cf14ba53d7b4185b43ebd20528a7c118b33dcb8a7c38cd5094e274fb0' "$RUNNER_TEMP/wfctl-bin/wfctl" | sha256sum --check --strict
+          printf '%s  %s\n' 'a0cb54574ef42b6beed88f2b70fb9cb01bd29f8579b0bb6e44b49d626051b8a4' "$RUNNER_TEMP/wfctl-bin/wfctl" | sha256sum --check --strict
           "$RUNNER_TEMP/wfctl-bin/wfctl" plugin verify-capabilities --binary "$BIN" .
       - name: Verify shipped plugin.json carries tag (post-build)
         run: |
           set -euo pipefail
           [[ -d "$RUNNER_TEMP/wfctl-bin" && ! -L "$RUNNER_TEMP/wfctl-bin" ]] || exit 1
           [[ -f "$RUNNER_TEMP/wfctl-bin/wfctl" && ! -L "$RUNNER_TEMP/wfctl-bin/wfctl" && -x "$RUNNER_TEMP/wfctl-bin/wfctl" ]] || exit 1
-          printf '%s  %s\n' '046b445cf14ba53d7b4185b43ebd20528a7c118b33dcb8a7c38cd5094e274fb0' "$RUNNER_TEMP/wfctl-bin/wfctl" | sha256sum --check --strict
+          printf '%s  %s\n' 'a0cb54574ef42b6beed88f2b70fb9cb01bd29f8579b0bb6e44b49d626051b8a4' "$RUNNER_TEMP/wfctl-bin/wfctl" | sha256sum --check --strict
           "$RUNNER_TEMP/wfctl-bin/wfctl" plugin validate-contract --for-publish --tag "$GITHUB_REF_NAME" --release-dir . .
       - name: Verify exact packaged archive custody
         run: |
           set -euo pipefail
+          umask 077
           id=workflow-plugin-security-scanner
+          root=$(pwd -P)
           [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          for file in plugin.json plugin.contracts.json LICENSE dist/metadata.json dist/artifacts.json; do
-            [[ -f "$file" && -s "$file" && ! -L "$file" ]]
-            test "$(realpath -- "$file")" = "$(pwd -P)/$file"
+          regular() {
+            [[ -f "$1" && -s "$1" && ! -L "$1" ]]
+            test "$(realpath -- "$1")" = "$root/$1"
+          }
+          for file in plugin.json plugin.contracts.json LICENSE dist/metadata.json dist/artifacts.json dist/checksums.txt; do
+            regular "$file"
+            test "$(wc -c < "$file")" -le 1048576
           done
+          test "$(wc -c < dist/checksums.txt)" -le 4096
+          git diff --exit-code HEAD -- . ':!plugin.json'
           version=${GITHUB_REF_NAME#v}
           stamped=$(git show "$GITHUB_SHA:plugin.json" | sed -e "s/\"version\": \".*\"/\"version\": \"$version\"/" -e "s#/releases/download/v[^/]*/#/releases/download/v$version/#g" | sha256sum)
           actual=$(sha256sum plugin.json)
@@ -135,37 +143,54 @@ jobs:
             then $bins[] | [.path, .goos, .goarch, .name] | @tsv
             else error("expected exactly six matching release binaries") end
           ' dist/artifacts.json)
+          mkdir dist/release-custody
+          : > dist/release-custody/archives.jsonl
+          : > dist/release-custody/expected-checksums.txt
           mapfile -t binaries <<< "$rows"
           test "${#binaries[@]}" -eq 6
           for row in "${binaries[@]}"; do
             IFS=$'\t' read -r binary os arch name <<< "$row"
             archive="dist/$id-$os-$arch.tar.gz"
-            for file in "$binary" "$archive"; do
-              [[ -f "$file" && -s "$file" && ! -L "$file" ]]
-              test "$(realpath -- "$file")" = "$(pwd -P)/$file"
-            done
+            regular "$binary"
+            regular "$archive"
+            test -x "$binary"
+            test "$(wc -c < "$binary")" -le 268435456
             archive_size=$(wc -c < "$archive")
             if [[ ! "$archive_size" =~ ^[0-9]+$ || "$archive_size" -le 0 || "$archive_size" -gt 1073741824 ]]; then
               echo 'release archive size out of bounds' >&2
               exit 1
             fi
-            names=$(tar --gzip --list --quoting-style=escape --file "$archive")
-            mapfile -t members <<< "$names"
-            test "${#members[@]}" -eq 4
-            test "$(printf '%s\n' "${members[@]}" | LC_ALL=C sort)" = "$(printf '%s\n' LICENSE plugin.contracts.json plugin.json "$name" | LC_ALL=C sort)"
-            metadata=$(tar --gzip --list --verbose --quoting-style=escape --file "$archive")
-            mapfile -t records <<< "$metadata"
-            test "${#records[@]}" -eq 4
-            for record in "${records[@]}"; do [[ "$record" == -* ]] || exit 1; done
-            for member in LICENSE plugin.contracts.json plugin.json "$name"; do
-              file=$member
-              if [[ "$member" == "$name" ]]; then file=$binary; fi
-              local_hash=$(sha256sum "$file")
-              archive_hash=$(tar --gzip --extract --to-stdout --file "$archive" -- "$member" | sha256sum)
-              test "${archive_hash%% *}" = "${local_hash%% *}"
-            done
+            digest=$(sha256sum "$archive")
+            digest=${digest%% *}
+            printf '%s %s\n' "$digest" "${archive#dist/}" >> dist/release-custody/expected-checksums.txt
+            jq -nc --arg target "$os-$arch" --arg archive "$archive" --arg binary "$binary" --arg name "$name" --arg digest "sha256:$digest" --argjson size "$archive_size" '
+              {target:$target,path:$archive,bytes:$size,sha256:$digest,members:[
+                {name:"plugin.json",path:"plugin.json",role:"source",mode:420},
+                {name:"plugin.contracts.json",path:"plugin.contracts.json",role:"source",mode:420},
+                {name:"LICENSE",path:"LICENSE",role:"source",mode:420},
+                {name:$name,path:$binary,role:"binary",mode:493}
+              ]}
+            ' >> dist/release-custody/archives.jsonl
           done
-          echo 'Verified six exact flat archive payloads against qualified binaries and signed stamped source bytes'
+          test "$(wc -l < dist/release-custody/expected-checksums.txt)" -eq 6
+          awk 'NF!=2 || length($1)!=64 || $1 !~ /^[a-f0-9]+$/ {exit 1} {print $1 " " $2}' dist/checksums.txt |
+            LC_ALL=C sort > dist/release-custody/actual-checksums.txt
+          LC_ALL=C sort dist/release-custody/expected-checksums.txt | cmp --silent - dist/release-custody/actual-checksums.txt
+          : > dist/release-custody/metadata.jsonl
+          for file in dist/metadata.json dist/artifacts.json; do
+            digest=$(sha256sum "$file")
+            jq -nc --arg path "$file" --arg digest "sha256:${digest%% *}" --argjson size "$(wc -c < "$file")" '
+              {path:$path,bytes:$size,sha256:$digest}' >> dist/release-custody/metadata.jsonl
+          done
+          jq -n --slurpfile archives dist/release-custody/archives.jsonl --slurpfile metadata dist/release-custody/metadata.jsonl '
+            {schema:"workflow.release-archive-plan.v1",archives:$archives,metadata:$metadata}' > dist/release-custody/plan.json
+          [[ -d "$RUNNER_TEMP/wfctl-bin" && ! -L "$RUNNER_TEMP/wfctl-bin" ]] || exit 1
+          [[ -f "$RUNNER_TEMP/wfctl-bin/wfctl" && ! -L "$RUNNER_TEMP/wfctl-bin/wfctl" && -x "$RUNNER_TEMP/wfctl-bin/wfctl" ]] || exit 1
+          test "$(realpath -- "$RUNNER_TEMP/wfctl-bin/wfctl")" = "$RUNNER_TEMP/wfctl-bin/wfctl"
+          printf '%s  %s\n' 'a0cb54574ef42b6beed88f2b70fb9cb01bd29f8579b0bb6e44b49d626051b8a4' "$RUNNER_TEMP/wfctl-bin/wfctl" | sha256sum --check --strict
+          timeout --kill-after=5s 120s "$RUNNER_TEMP/wfctl-bin/wfctl" plugin verify-release-archives --plan dist/release-custody/plan.json . > dist/release-custody/proof.json
+          jq -e '. == {schema:"workflow.release-archive-proof.v1",archives:6,members:24,metadata:2}' dist/release-custody/proof.json >/dev/null
+          echo 'Verified six exact flat archive payloads with shared bounded verifier'
       - name: Check draft custody
         env:
           GH_TOKEN: ${{ github.token }}

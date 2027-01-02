@@ -71,7 +71,7 @@ func TestReleaseNativeArtifactSelection(t *testing.T) {
 			}
 			// Replace only the production pin literal with the digest of the inert fixture.
 			// The real shell, owned path check and SHA-256 verifier remain unchanged.
-			const pinned = "046b445cf14ba53d7b4185b43ebd20528a7c118b33dcb8a7c38cd5094e274fb0"
+			const pinned = "a0cb54574ef42b6beed88f2b70fb9cb01bd29f8579b0bb6e44b49d626051b8a4"
 			if strings.Count(run, pinned) != 1 {
 				t.Fatal("native verifier must recheck the exact production pin")
 			}

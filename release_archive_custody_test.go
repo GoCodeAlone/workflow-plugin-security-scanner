@@ -3,9 +3,9 @@
 package securityscanner_test
 
 import (
-	"archive/tar"
-	"compress/gzip"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-func TestReleaseArchiveCustody(t *testing.T) {
+func TestReleaseArchivePlanCustody(t *testing.T) {
 	config, err := os.ReadFile(".github/workflows/release.yml")
 	if err != nil {
 		t.Fatal(err)
@@ -34,7 +34,7 @@ func TestReleaseArchiveCustody(t *testing.T) {
 	if run == "" || strings.Contains(run, "${{") {
 		t.Fatal("missing or unsupported archive shell block")
 	}
-	for _, tool := range []string{"bash", "git", "jq", "tar", "sha256sum", "realpath", "sort", "sed"} {
+	for _, tool := range []string{"bash", "git", "jq", "sha256sum", "realpath", "sort", "sed", "awk", "cmp", "timeout"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			if os.Getenv("GITHUB_ACTIONS") == "true" {
 				t.Fatalf("required release fixture tool %s: %v", tool, err)
@@ -44,7 +44,7 @@ func TestReleaseArchiveCustody(t *testing.T) {
 	}
 	const id = "workflow-plugin-security-scanner"
 	const tag = "v1.2.3"
-	for _, tc := range []string{"exact", "missing-platform", "duplicate-platform", "wrong-source", "wrong-stamp", "missing-member", "duplicate-member", "link-member", "wrong-member-bytes", "wrong-binary-bytes", "wrong-build-id", "noncanonical-binary", "oversized-archive"} {
+	for _, tc := range []string{"exact", "missing-platform", "duplicate-platform", "wrong-source", "wrong-stamp", "wrong-build-id", "noncanonical-binary", "oversized-archive", "missing-archive", "wrong-checksum", "extra-checksum", "wrong-proof", "verifier-refusal", "wrong-verifier"} {
 		t.Run(tc, func(t *testing.T) {
 			work := t.TempDir()
 			env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + work, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0"}
@@ -96,6 +96,7 @@ func TestReleaseArchiveCustody(t *testing.T) {
 			}
 			write("dist/metadata.json", string(encoded), 0o600)
 			var records []map[string]any
+			var checksums []string
 			for _, platform := range []string{"darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64"} {
 				goos, arch, _ := strings.Cut(platform, "/")
 				name := id
@@ -118,54 +119,20 @@ func TestReleaseArchiveCustody(t *testing.T) {
 				if alter && tc == "duplicate-platform" {
 					records = append(records, record)
 				}
-				file, err := os.Create(filepath.Join(work, "dist", id+"-"+goos+"-"+arch+".tar.gz"))
-				if err != nil {
-					t.Fatal(err)
+				// This fixture proves the owner plan/delegation contract only. The
+				// released shared verifier checks real archive bytes in snapshot CI.
+				archive := id + "-" + goos + "-" + arch + ".tar.gz"
+				payload := platform + " inert archive bytes\n"
+				if !(alter && tc == "missing-archive") {
+					write("dist/"+archive, payload, 0o600)
 				}
-				gz := gzip.NewWriter(file)
-				tw := tar.NewWriter(gz)
-				members := []string{"LICENSE", "plugin.contracts.json", "plugin.json", name}
-				if alter && tc == "missing-member" {
-					members = members[1:]
+				digest := fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
+				if alter && tc == "wrong-checksum" {
+					digest = strings.Repeat("f", 64)
 				}
-				if alter && tc == "duplicate-member" {
-					members = append(members, "plugin.json")
-				}
-				for _, member := range members {
-					path := member
-					if member == name {
-						path = binary
-					}
-					raw, err := os.ReadFile(filepath.Join(work, filepath.FromSlash(path)))
-					if err != nil {
-						t.Fatal(err)
-					}
-					if alter && ((tc == "wrong-member-bytes" && member == "plugin.contracts.json") || (tc == "wrong-binary-bytes" && member == name)) {
-						raw = append(raw, []byte("foreign\n")...)
-					}
-					hdr := &tar.Header{Name: member, Mode: 0o600, Size: int64(len(raw)), Typeflag: tar.TypeReg}
-					if alter && tc == "link-member" && member == "LICENSE" {
-						hdr.Typeflag, hdr.Linkname, hdr.Size, raw = tar.TypeSymlink, "plugin.json", 0, nil
-					}
-					if err := tw.WriteHeader(hdr); err != nil {
-						t.Fatal(err)
-					}
-					if _, err := tw.Write(raw); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if err := tw.Close(); err != nil {
-					t.Fatal(err)
-				}
-				if err := gz.Close(); err != nil {
-					t.Fatal(err)
-				}
-				if err := file.Close(); err != nil {
-					t.Fatal(err)
-				}
+				checksums = append(checksums, digest+"  "+archive)
 				if tc == "oversized-archive" && platform == "darwin/amd64" {
-					// A sparse logical size increase needs no 1 GiB payload.
-					if err := os.Truncate(filepath.Join(work, "dist", id+"-"+goos+"-"+arch+".tar.gz"), 1073741825); err != nil {
+					if err := os.Truncate(filepath.Join(work, "dist", archive), 1073741825); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -175,18 +142,113 @@ func TestReleaseArchiveCustody(t *testing.T) {
 				t.Fatal(err)
 			}
 			write("dist/artifacts.json", string(encoded), 0o600)
-			cmd := exec.Command("bash", "-c", run)
+			if tc == "extra-checksum" {
+				checksums = append(checksums, strings.Repeat("0", 64)+"  unexpected.tar.gz")
+			}
+			write("dist/checksums.txt", strings.Join(checksums, "\n")+"\n", 0o600)
+			const pinned = "a0cb54574ef42b6beed88f2b70fb9cb01bd29f8579b0bb6e44b49d626051b8a4"
+			if strings.Count(run, pinned) != 1 {
+				t.Fatal("archive verifier must recheck exact production digest")
+			}
+			// Substitute only the exact digest for a test-only receipt process;
+			// no archive parser or verifier implementation is emulated here.
+			verifier := "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$TEST_RECEIPT\"\n"
+			if tc == "verifier-refusal" {
+				verifier += "exit 42\n"
+			} else if tc == "wrong-proof" {
+				verifier += "printf '%s\\n' '{\"schema\":\"workflow.release-archive-proof.v1\",\"archives\":5,\"members\":24,\"metadata\":2}'\n"
+			} else {
+				verifier += "printf '%s\\n' '{\"schema\":\"workflow.release-archive-proof.v1\",\"archives\":6,\"members\":24,\"metadata\":2}'\n"
+			}
+			fixtureRun := strings.Replace(run, pinned, fmt.Sprintf("%x", sha256.Sum256([]byte(verifier))), 1)
+			if tc == "wrong-verifier" {
+				verifier += "# changed bytes\n"
+			}
+			write("wfctl-bin/wfctl", verifier, 0o700)
+			receipt := filepath.Join(work, "receipt")
+			cmd := exec.Command("bash", "-c", fixtureRun)
 			cmd.Dir = work
-			cmd.Env = append(env, "GITHUB_REF_NAME="+tag, "GITHUB_SHA="+commit)
+			cmd.Env = append(env, "GITHUB_REF_NAME="+tag, "GITHUB_SHA="+commit, "RUNNER_TEMP="+work, "TEST_RECEIPT="+receipt)
 			out, err := cmd.CombinedOutput()
-			if tc == "exact" {
-				if err != nil || !strings.Contains(string(out), "Verified six exact flat archive payloads") {
-					t.Fatalf("exact archive custody failed: %v %s", err, out)
+			got, receiptErr := os.ReadFile(receipt)
+			switch tc {
+			case "exact", "wrong-proof", "verifier-refusal":
+				if receiptErr != nil || string(got) != "plugin verify-release-archives --plan dist/release-custody/plan.json .\n" {
+					t.Fatalf("exact shared verifier delegation missing: %v %q", receiptErr, got)
 				}
-			} else if err == nil {
-				t.Fatal("invalid archive custody accepted")
-			} else if tc == "oversized-archive" && !strings.Contains(string(out), "release archive size out of bounds") {
-				t.Fatalf("oversized input was not refused by the pre-parse size guard: %s", out)
+				if (tc == "exact") != (err == nil) {
+					t.Fatalf("unexpected owner plan result: %v %s", err, out)
+				}
+			default:
+				if err == nil || !os.IsNotExist(receiptErr) {
+					t.Fatalf("invalid owner plan reached verifier: %v %v %s", err, receiptErr, out)
+				}
+				if tc == "oversized-archive" && !strings.Contains(string(out), "release archive size out of bounds") {
+					t.Fatalf("oversized input was not refused before verification: %s", out)
+				}
+			}
+			if tc != "exact" {
+				return
+			}
+			// Assert exact expected source/build identities and all six targets.
+			var plan struct {
+				Schema   string `json:"schema"`
+				Archives []struct {
+					Target, Path, SHA256 string
+					Bytes                int64
+					Members              []struct {
+						Name, Path, Role string
+						Mode             int
+					}
+				}
+				Metadata []struct {
+					Path, SHA256 string
+					Bytes        int64
+				}
+			}
+			raw, err := os.ReadFile(filepath.Join(work, "dist/release-custody/plan.json"))
+			if err != nil || json.Unmarshal(raw, &plan) != nil || plan.Schema != "workflow.release-archive-plan.v1" || len(plan.Archives) != 6 || len(plan.Metadata) != 2 {
+				t.Fatalf("invalid owner plan: %v %s", err, raw)
+			}
+			seen := map[string]bool{}
+			for _, archive := range plan.Archives {
+				if seen[archive.Target] || len(archive.Members) != 4 {
+					t.Fatalf("duplicate or incomplete archive target: %+v", archive)
+				}
+				seen[archive.Target] = true
+				if archive.Path != "dist/"+id+"-"+archive.Target+".tar.gz" {
+					t.Fatalf("wrong archive path: %+v", archive)
+				}
+				bytes, err := os.ReadFile(filepath.Join(work, archive.Path))
+				if err != nil || archive.Bytes != int64(len(bytes)) || archive.SHA256 != fmt.Sprintf("sha256:%x", sha256.Sum256(bytes)) {
+					t.Fatalf("wrong archive identity: %+v %v", archive, err)
+				}
+				name := id
+				if strings.HasPrefix(archive.Target, "windows-") {
+					name += ".exe"
+				}
+				for i, source := range []string{"plugin.json", "plugin.contracts.json", "LICENSE"} {
+					m := archive.Members[i]
+					if m.Name != source || m.Path != source || m.Role != "source" || m.Mode != 420 {
+						t.Fatalf("wrong source declaration: %+v", m)
+					}
+				}
+				m := archive.Members[3]
+				if m.Name != name || m.Path != "dist/"+archive.Target+"/"+name || m.Role != "binary" || m.Mode != 493 {
+					t.Fatalf("wrong binary declaration: %+v", m)
+				}
+			}
+			for _, target := range []string{"darwin-amd64", "darwin-arm64", "linux-amd64", "linux-arm64", "windows-amd64", "windows-arm64"} {
+				if !seen[target] {
+					t.Fatalf("missing target %s", target)
+				}
+			}
+			for i, path := range []string{"dist/metadata.json", "dist/artifacts.json"} {
+				m := plan.Metadata[i]
+				bytes, err := os.ReadFile(filepath.Join(work, path))
+				if err != nil || m.Path != path || m.Bytes != int64(len(bytes)) || m.SHA256 != fmt.Sprintf("sha256:%x", sha256.Sum256(bytes)) {
+					t.Fatalf("wrong metadata declaration: %+v %v", m, err)
+				}
 			}
 		})
 	}
